@@ -1,0 +1,6 @@
+# cleanup job
+15 4 * * * bash /srv/app/demo/cleanup.sh >/srv/app/demo/cleanup.log 2>&1
+# report job
+0 5 * * * cd /srv/app/demo; ./report.sh >report.log
+# disabled job
+#0 6 * * * bash /srv/app/demo/old.sh >old.log

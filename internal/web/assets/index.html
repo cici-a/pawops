@@ -1,0 +1,920 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PawOps 控制台</title>
+<link rel="stylesheet" href="/console/assets/console.css?v=20261218z14">
+<script defer src="/console/assets/console.js?v=20261218z14"></script>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand">Paw<span class="brand-mark">Ops</span></span>
+  <span class="topbar-note" id="whoami">控制台</span>
+  <span class="topbar-sep" aria-hidden="true"></span>
+  <span class="topbar-view" id="topbar-view"></span>
+  <div class="settings-menu" id="settings-menu" hidden>
+    <button type="button" class="btn-quiet topbar-btn" id="settings-btn" aria-haspopup="true" aria-expanded="false">设置</button>
+    <div class="settings-dropdown" id="settings-dropdown" hidden role="menu">
+      <button type="button" class="settings-item" id="settings-profile" role="menuitem">个人中心</button>
+      <button type="button" class="settings-item" id="settings-logout" role="menuitem">退出登录</button>
+    </div>
+  </div>
+</header>
+<div class="shell">
+  <nav class="sidenav" aria-label="控制台视图">
+    <div class="nav-group">
+      <div class="nav-group-title">资产</div>
+      <a href="#machines" data-view="machines" class="nav-item">主机信息</a>
+      <a href="#scripts" data-view="scripts" class="nav-item">脚本管理</a>
+      <a href="#processes" data-view="processes" class="nav-item">进程管理</a>
+      <a href="#files" data-view="files" class="nav-item">上传下载</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">部署</div>
+      <a href="#deploy" data-view="deploy" class="nav-item" hidden>客户端部署</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">发布</div>
+      <a href="#fe" data-view="fe" class="nav-item">前端上线</a>
+      <a href="#be" data-view="be" class="nav-item">后端上线</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">数据与容器</div>
+      <a href="#db" data-view="db" class="nav-item">数据库管理</a>
+      <a href="#container" data-view="container" class="nav-item">容器管理</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">审计与审批</div>
+      <a href="#approvals" data-view="approvals" class="nav-item" aria-current="page">审批管理</a>
+      <a href="#events" data-view="events" class="nav-item">事件管理</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-group-title">账号与口令</div>
+      <a href="#accounts" data-view="accounts" class="nav-item" hidden>账号管理</a>
+      <a href="#roles" data-view="roles" class="nav-item" hidden>角色管理</a>
+      <a href="#tokens" data-view="tokens" class="nav-item">口令管理</a>
+    </div>
+  </nav>
+  <main id="main" class="content" tabindex="-1">
+    <section id="view-approvals" class="view" aria-labelledby="h-approvals">
+      <div class="view-head">
+        <h1 id="h-approvals">审批管理</h1>
+        <button type="button" class="btn-quiet" id="approvals-refresh">刷新</button>
+      </div>
+      <form id="approvals-query" class="query-bar">
+        <label class="query-field">机器 IP
+          <input type="text" id="approvals-q-ip" placeholder="机器 IP，支持模糊查询">
+        </label>
+        <label class="query-field">创建时间从
+          <input type="date" id="approvals-q-from">
+        </label>
+        <label class="query-field">至
+          <input type="date" id="approvals-q-to">
+        </label>
+        <button type="submit" class="btn-quiet">查询</button>
+        <button type="button" class="btn-quiet" id="approvals-q-reset">重置</button>
+      </form>
+      <div id="approvals-body" class="panel" aria-live="polite">加载中…</div>
+    </section>
+    <section id="view-machines" class="view" hidden aria-labelledby="h-machines">
+      <div class="view-head">
+        <h1 id="h-machines">主机信息</h1>
+        <button type="button" class="btn-quiet" id="machines-refresh">刷新</button>
+      </div>
+      <div id="machines-summary" class="fleet-summary" aria-live="polite">加载中…</div>
+      <form id="machines-query" class="query-bar">
+        <label class="query-field">机器 IP
+          <input type="text" id="machines-q-ip" placeholder="机器 IP，支持模糊查询">
+        </label>
+        <button type="submit" class="btn-quiet">查询</button>
+        <button type="button" class="btn-quiet" id="machines-q-reset">重置</button>
+      </form>
+      <div id="machines-body" class="panel" aria-live="polite">加载中…</div>
+    </section>
+    <section id="view-deploy" class="view" hidden aria-labelledby="h-deploy">
+      <div class="view-head">
+        <h1 id="h-deploy">客户端部署</h1>
+        <button type="button" class="btn-quiet" id="deploy-refresh">刷新</button>
+      </div>
+      <div id="deploy-tls-warning" class="error-note" hidden>TLS 未启用，不能生成部署包。部署包内有一次注册凭据，明文传输会把凭据暴露在网络上；请先配置 tls.cert 与 tls.key，或配置 public.url + public.cert。</div>
+      <div class="panel deploy-panel">
+        <table class="deploy-info">
+          <tbody>
+            <tr><th scope="row">CP 版本</th><td id="deploy-version">—</td></tr>
+            <tr><th scope="row">端口</th><td id="deploy-port" class="mono">—</td></tr>
+            <tr><th scope="row">实际回连地址</th><td id="deploy-effective-url" class="mono">—</td></tr>
+          </tbody>
+        </table>
+        <div id="deploy-public-note" class="run-result" hidden>已配置 public.url：实际回连地址固定为 public.url，网卡 IP 仅用于展示，不改变部署包内地址。</div>
+        <div class="view-head"><h2 class="subhead">CP 网卡地址</h2></div>
+        <div id="deploy-interfaces" aria-live="polite">加载中…</div>
+        <div class="view-head"><h2 class="subhead">目标架构</h2></div>
+        <div id="deploy-archs" class="deploy-archs" role="radiogroup" aria-label="目标架构"></div>
+        <div class="fe-edit-row deploy-machine-row">
+          <label class="query-field">machineId（可留空）
+            <input type="text" id="deploy-machine-id" placeholder="留空则由 agent 首次注册时自报" autocomplete="off">
+          </label>
+        </div>
+        <div class="fe-edit-row deploy-machine-row">
+          <label class="inline-check deploy-systemd"><input type="checkbox" id="deploy-systemd"> 使用 systemd 管理进程（默认不勾选，需 root 权限）</label>
+        </div>
+        <div class="fe-edit-row">
+          <button type="button" class="btn-approve" id="deploy-download">生成并下载安装包</button>
+          <span id="deploy-result" class="run-result" aria-live="polite"></span>
+        </div>
+        <p class="deploy-hint">包内包含 pawd、start.sh、stop.sh；默认由 start.sh / stop.sh 直接管理进程，勾选 systemd 后生成 systemd 服务脚本。一次性注册凭据 30 分钟内有效，注册成功后 start.sh 会抹掉凭据行。</p>
+      </div>
+    </section>
+    <section id="view-machine" class="view" hidden aria-labelledby="h-machine">
+      <div class="view-head">
+        <h1 id="h-machine">主机详情</h1>
+        <a class="btn-quiet" href="#machines" id="machine-back">返回列表</a>
+      </div>
+      <div id="machine-info" class="panel" aria-live="polite">加载中…</div>
+      <div class="view-head">
+        <h2 class="subhead">资源使用曲线</h2>
+        <div class="range-buttons" id="machine-range" role="group" aria-label="时间范围">
+          <button type="button" class="btn-quiet" data-range="1h">1 小时</button>
+          <button type="button" class="btn-quiet" data-range="24h">24 小时</button>
+          <button type="button" class="btn-quiet is-active" data-range="7d">7 天</button>
+        </div>
+      </div>
+      <div id="machine-charts" class="charts" aria-live="polite">加载中…</div>
+      <div class="view-head">
+        <h2 class="subhead">磁盘使用情况（df）</h2>
+        <span class="chart-latest mono" id="machine-disk-note"></span>
+      </div>
+      <div id="machine-disk" class="panel" aria-live="polite">加载中…</div>
+    </section>
+    <section id="view-events" class="view" hidden aria-labelledby="h-events">
+      <div class="view-head">
+        <h1 id="h-events">事件管理</h1>
+        <label class="inline-check"><input type="checkbox" id="events-only-results" checked> 只看结果</label>
+        <button type="button" class="btn-quiet" id="events-refresh">刷新</button>
+      </div>
+      <form id="events-query" class="query-bar">
+        <label class="query-field">机器 IP
+          <input type="text" id="events-q-ip" placeholder="机器 IP，支持模糊查询">
+        </label>
+        <label class="query-field">时间从
+          <input type="date" id="events-q-from">
+        </label>
+        <label class="query-field">至
+          <input type="date" id="events-q-to">
+        </label>
+        <button type="submit" class="btn-quiet">查询</button>
+        <button type="button" class="btn-quiet" id="events-q-reset">重置</button>
+      </form>
+      <div id="events-body" class="panel" aria-live="polite">加载中…</div>
+    </section>
+    <section id="view-scripts" class="view" hidden aria-labelledby="h-scripts">
+      <div class="view-head">
+        <h1 id="h-scripts">脚本管理</h1>
+        <button type="button" class="btn-quiet" id="scripts-refresh">刷新</button>
+      </div>
+      <form id="scripts-query" class="query-bar">
+        <label class="query-field">名称
+          <input type="text" id="scripts-q-name" placeholder="脚本名称，支持模糊查询">
+        </label>
+        <label class="query-field">主机信息
+          <span class="combo">
+            <input type="text" id="scripts-q-host" placeholder="IP 地址，支持模糊查询" autocomplete="off" aria-expanded="false" aria-controls="scripts-host-menu">
+            <div id="scripts-host-menu" class="combo-menu" role="listbox" hidden></div>
+          </span>
+        </label>
+        <button type="submit" class="btn-quiet">查询</button>
+        <button type="button" class="btn-quiet" id="scripts-q-reset">重置</button>
+      </form>
+      <div id="scripts-run" class="qperm-editor"></div>
+      <div id="scripts-body" class="panel" aria-live="polite">加载中…</div>
+    </section>
+    <section id="view-processes" class="view" hidden aria-labelledby="h-processes">
+      <div class="view-head">
+        <h1 id="h-processes">进程管理</h1>
+        <button type="button" class="btn-quiet" id="processes-refresh">刷新</button>
+      </div>
+      <div class="container-tabs" id="process-tabs" role="tablist" aria-label="进程操作">
+        <button type="button" class="btn-quiet is-active" data-process-tab="main" role="tab" aria-controls="process-main" aria-selected="true">单机操作</button>
+        <button type="button" class="btn-quiet" data-process-tab="batch" role="tab" aria-controls="process-batch" aria-selected="false">批量操作</button>
+      </div>
+      <div id="process-main">
+        <div class="query-bar">
+          <label class="query-field">目标主机
+            <span class="combo machine-combo">
+              <input type="text" id="processes-machine-input" placeholder="搜索主机 IP / 机器ID，支持模糊查询" autocomplete="off" aria-expanded="false" aria-controls="processes-machine-menu">
+              <input type="hidden" id="processes-machine" value="">
+              <div id="processes-machine-menu" class="combo-menu" role="listbox" hidden></div>
+            </span>
+          </label>
+        </div>
+        <div class="view-head"><h2 class="subhead">直接执行</h2></div>
+        <div class="panel file-keep">
+          <div class="fe-edit-row">
+            <input type="text" id="process-mark" placeholder="标识（必填），如 订单服务" autocomplete="off">
+            <input type="text" id="process-path" placeholder="目录，如 /opt/app" autocomplete="off">
+            <input type="text" id="process-start-script" placeholder="启动脚本（目录下相对路径），如 start.sh" autocomplete="off">
+            <input type="text" id="process-stop-script" placeholder="停止脚本（目录下相对路径），如 stop.sh" autocomplete="off">
+            <input type="text" id="process-note" placeholder="备注（可选）" autocomplete="off">
+          </div>
+          <div class="fe-edit-row">
+            <button type="button" class="btn-approve" id="process-start-btn">启动</button>
+            <button type="button" class="btn-quiet" id="process-stop-btn">停止</button>
+            <button type="button" class="btn-quiet" id="process-state-btn">刷新配置清单</button>
+          </div>
+        </div>
+        <div id="process-result" class="run-result" aria-live="polite"></div>
+        <div class="view-head">
+          <h2 class="subhead">配置清单</h2>
+          <div class="actions">
+            <span class="chart-latest mono" id="process-config-note"></span>
+            <button type="button" class="btn-approve" id="process-cfg-add">新增配置</button>
+          </div>
+        </div>
+        <div class="panel file-keep">
+          <div id="process-config-body" aria-live="polite">加载中…</div>
+        </div>
+      </div>
+      <div id="process-batch" hidden>
+        <form id="process-batch-query" class="query-bar">
+          <label class="query-field">IP 地址
+            <input type="text" id="process-batch-ip" placeholder="IP 或机器ID，支持模糊查询" autocomplete="off">
+          </label>
+          <label class="query-field">目录
+            <input type="text" id="process-batch-path" placeholder="目录，支持模糊查询" autocomplete="off">
+          </label>
+          <label class="query-field">标识
+            <input type="text" id="process-batch-mark" placeholder="标识，支持模糊查询" autocomplete="off">
+          </label>
+          <button type="submit" class="btn-quiet">查询</button>
+          <button type="button" class="btn-quiet" id="process-batch-reset">重置</button>
+        </form>
+        <div class="view-head">
+          <h2 class="subhead">配置汇总</h2>
+          <div class="actions">
+            <span class="chart-latest mono" id="process-batch-note">加载中…</span>
+            <button type="button" class="btn-approve" id="process-batch-start" disabled>批量启动</button>
+            <button type="button" class="btn-quiet" id="process-batch-stop" disabled>批量停止</button>
+            <button type="button" class="btn-quiet" id="process-batch-clear" disabled>清空选择</button>
+          </div>
+        </div>
+        <div id="process-batch-result" class="run-result" aria-live="polite"></div>
+        <div id="process-batch-errors" class="run-result" aria-live="polite"></div>
+        <div class="panel file-keep">
+          <div id="process-batch-body" aria-live="polite">加载中…</div>
+        </div>
+      </div>
+    </section>
+    <section id="view-fe" class="view" hidden aria-labelledby="h-fe">
+      <div class="view-head">
+        <h1 id="h-fe">前端上线</h1>
+        <button type="button" class="btn-quiet" id="fe-refresh">刷新</button>
+      </div>
+      <div class="container-tabs" id="fe-tabs" role="tablist" aria-label="前端上线操作">
+        <button type="button" class="btn-quiet is-active" data-fe-tab="main" role="tab" aria-controls="fe-main" aria-selected="true">单机操作</button>
+        <button type="button" class="btn-quiet" data-fe-tab="batch" role="tab" aria-controls="fe-batch" aria-selected="false">批量操作</button>
+      </div>
+      <div id="fe-main">
+        <div class="query-bar">
+          <label class="query-field">目标主机
+            <span class="combo machine-combo">
+              <input type="text" id="fe-machine-input" placeholder="搜索主机 IP / 机器ID，支持模糊查询" autocomplete="off" aria-expanded="false" aria-controls="fe-machine-menu">
+              <input type="hidden" id="fe-machine" value="">
+              <div id="fe-machine-menu" class="combo-menu" role="listbox" hidden></div>
+            </span>
+          </label>
+        </div>
+        <div class="view-head">
+          <h2 class="subhead">目标配置清单</h2>
+          <div class="actions">
+            <span class="chart-latest mono" id="fe-config-note"></span>
+            <button type="button" class="btn-approve" id="fe-cfg-add">新增配置</button>
+          </div>
+        </div>
+        <div class="panel file-keep">
+          <div id="fe-config-body" aria-live="polite">加载中…</div>
+        </div>
+        <div class="view-head">
+          <h2 class="subhead">上线操作</h2>
+          <span class="chart-latest mono" id="fe-keep-note"></span>
+        </div>
+        <div class="panel file-keep">
+          <div class="fe-edit-row">
+            <input type="text" id="fe-mark" placeholder="标识（新目标必填，已有配置可留空自动带出）" autocomplete="off">
+            <input type="text" id="fe-path" placeholder="目标父目录，如 /opt/web" autocomplete="off">
+            <input type="text" id="fe-dir" placeholder="前端包目录名，如 dist" autocomplete="off">
+            <input type="file" id="fe-input" accept=".zip,application/zip" aria-label="选择前端 zip 包">
+            <button type="button" class="btn-approve" id="fe-upload">上传并上线</button>
+            <button type="button" class="btn-quiet" id="fe-state-btn">刷新状态</button>
+          </div>
+          <div class="fe-edit-row">
+            <label class="query-field">历史副本保留数量
+              <input type="number" id="fe-keep" min="1" max="50" step="1">
+            </label>
+            <button type="button" class="btn-quiet" id="fe-keep-save">保存保留数量</button>
+          </div>
+        </div>
+        <div id="fe-result" class="run-result" aria-live="polite"></div>
+        <div class="view-head"><h2 class="subhead">当前状态</h2></div>
+        <div id="fe-current" class="panel" aria-live="polite">加载中…</div>
+        <div class="view-head"><h2 class="subhead">历史副本（仅可回退到上一个版本）</h2></div>
+        <div id="fe-backups" class="panel" aria-live="polite">加载中…</div>
+        <div class="view-head"><h2 class="subhead">上线记录</h2></div>
+        <div id="fe-records" class="panel" aria-live="polite">加载中…</div>
+      </div>
+      <div id="fe-batch" hidden>
+        <form id="fe-batch-query" class="query-bar">
+          <label class="query-field">IP 地址
+            <input type="text" id="fe-batch-ip" placeholder="IP 或机器ID，支持模糊查询" autocomplete="off">
+          </label>
+          <label class="query-field">路径
+            <input type="text" id="fe-batch-path" placeholder="路径，支持模糊查询" autocomplete="off">
+          </label>
+          <label class="query-field">标识
+            <input type="text" id="fe-batch-mark" placeholder="标识，支持模糊查询" autocomplete="off">
+          </label>
+          <button type="submit" class="btn-quiet">查询</button>
+          <button type="button" class="btn-quiet" id="fe-batch-reset">重置</button>
+        </form>
+        <div class="view-head">
+          <h2 class="subhead">配置汇总</h2>
+          <div class="actions">
+            <span class="chart-latest mono" id="fe-batch-note">加载中…</span>
+            <button type="button" class="btn-quiet" id="fe-batch-clear" disabled>清空选择</button>
+          </div>
+        </div>
+        <div class="panel file-keep">
+          <div class="fe-edit-row">
+            <input type="file" id="fe-batch-input" accept=".zip,application/zip" aria-label="选择前端 zip 包">
+            <button type="button" class="btn-approve" id="fe-batch-upload" disabled>批量上传并上线</button>
+          </div>
+        </div>
+        <div id="fe-batch-warn" class="run-result batch-warn" aria-live="polite"></div>
+        <div id="fe-batch-result" class="run-result" aria-live="polite"></div>
+        <div id="fe-batch-errors" class="run-result" aria-live="polite"></div>
+        <div class="panel file-keep">
+          <div id="fe-batch-body" aria-live="polite">加载中…</div>
+        </div>
+      </div>
+    </section>
+    <section id="view-be" class="view" hidden aria-labelledby="h-be">
+      <div class="view-head">
+        <h1 id="h-be">后端上线</h1>
+        <button type="button" class="btn-quiet" id="be-refresh">刷新</button>
+      </div>
+      <div class="container-tabs" id="be-tabs" role="tablist" aria-label="后端上线操作">
+        <button type="button" class="btn-quiet is-active" data-be-tab="main" role="tab" aria-controls="be-main" aria-selected="true">单机操作</button>
+        <button type="button" class="btn-quiet" data-be-tab="batch" role="tab" aria-controls="be-batch" aria-selected="false">批量操作</button>
+      </div>
+      <div id="be-main">
+        <div class="query-bar">
+          <label class="query-field">目标主机
+            <span class="combo machine-combo">
+              <input type="text" id="be-machine-input" placeholder="搜索主机 IP / 机器ID，支持模糊查询" autocomplete="off" aria-expanded="false" aria-controls="be-machine-menu">
+              <input type="hidden" id="be-machine" value="">
+              <div id="be-machine-menu" class="combo-menu" role="listbox" hidden></div>
+            </span>
+          </label>
+          <div class="range-buttons" id="be-mode" role="group" aria-label="上线模式">
+            <button type="button" class="btn-quiet is-active" data-mode="dir">目录上线</button>
+            <button type="button" class="btn-quiet" data-mode="file">单文件上线</button>
+          </div>
+        </div>
+
+        <div id="be-dir-panel">
+          <div class="view-head">
+            <h2 class="subhead">目标配置清单（目录）</h2>
+            <div class="actions">
+              <span class="chart-latest mono" id="be-dir-config-note"></span>
+              <button type="button" class="btn-approve" id="be-dir-cfg-add">新增配置</button>
+            </div>
+          </div>
+          <div class="panel file-keep">
+            <div id="be-dir-config-body" aria-live="polite">加载中…</div>
+          </div>
+          <div class="view-head">
+            <h2 class="subhead">目录上线操作</h2>
+            <span class="chart-latest mono" id="be-dir-keep-note"></span>
+          </div>
+          <div class="panel file-keep">
+            <div class="fe-edit-row">
+              <input type="text" id="be-dir-mark" placeholder="标识（新目标必填，已有配置可留空自动带出）" autocomplete="off">
+              <input type="text" id="be-dir-path" placeholder="目标父目录，如 /opt/web" autocomplete="off">
+              <input type="text" id="be-dir-dir" placeholder="目录名，如 dist" autocomplete="off">
+              <input type="file" id="be-dir-input" accept=".zip,application/zip" aria-label="选择 zip 包">
+              <button type="button" class="btn-approve" id="be-dir-upload">上传并上线</button>
+              <button type="button" class="btn-quiet" id="be-dir-state-btn">刷新状态</button>
+            </div>
+            <div class="fe-edit-row">
+              <label class="query-field">历史副本保留数量
+                <input type="number" id="be-dir-keep" min="1" max="50" step="1">
+              </label>
+              <button type="button" class="btn-quiet" id="be-dir-keep-save">保存保留数量</button>
+            </div>
+          </div>
+          <div id="be-dir-result" class="run-result" aria-live="polite"></div>
+          <div class="view-head"><h2 class="subhead">当前状态</h2></div>
+          <div id="be-dir-current" class="panel" aria-live="polite">加载中…</div>
+          <div class="view-head"><h2 class="subhead">历史副本（仅可回退到上一个版本）</h2></div>
+          <div id="be-dir-backups" class="panel" aria-live="polite">加载中…</div>
+          <div class="view-head"><h2 class="subhead">上线记录</h2></div>
+          <div id="be-dir-records" class="panel" aria-live="polite">加载中…</div>
+        </div>
+
+        <div id="be-file-panel" hidden>
+          <div class="view-head">
+            <h2 class="subhead">目标配置清单（单文件）</h2>
+            <div class="actions">
+              <span class="chart-latest mono" id="be-file-config-note"></span>
+              <button type="button" class="btn-approve" id="be-file-cfg-add">新增配置</button>
+            </div>
+          </div>
+          <div class="panel file-keep">
+            <div id="be-file-config-body" aria-live="polite">加载中…</div>
+          </div>
+          <div class="view-head">
+            <h2 class="subhead">单文件上线操作</h2>
+            <span class="chart-latest mono" id="be-file-keep-note"></span>
+          </div>
+          <div class="panel file-keep">
+            <div class="fe-edit-row">
+              <input type="text" id="be-file-mark" placeholder="标识（新目标必填，已有配置可留空自动带出）" autocomplete="off">
+              <input type="text" id="be-file-path" placeholder="目标路径，如 /opt/app" autocomplete="off">
+              <input type="text" id="be-file-name" placeholder="文件名，如 app.jar" autocomplete="off">
+              <input type="text" id="be-file-stop" placeholder="停进程脚本（相对路径），如 stop.sh" autocomplete="off">
+              <input type="text" id="be-file-start" placeholder="启动进程脚本（相对路径），如 start.sh" autocomplete="off">
+              <input type="text" id="be-file-note" placeholder="备注（可选）" autocomplete="off">
+            </div>
+            <div class="fe-edit-row">
+              <input type="file" id="be-file-input" aria-label="选择要上线的文件">
+              <button type="button" class="btn-approve" id="be-file-upload">上传并上线</button>
+              <button type="button" class="btn-quiet" id="be-file-state-btn">刷新状态</button>
+              <label class="query-field">历史备份保留数量
+                <input type="number" id="be-file-keep" min="1" max="50" step="1">
+              </label>
+              <button type="button" class="btn-quiet" id="be-file-keep-save">保存保留数量</button>
+            </div>
+          </div>
+          <div id="be-file-result" class="run-result" aria-live="polite"></div>
+          <div class="view-head"><h2 class="subhead">当前状态</h2></div>
+          <div id="be-file-current" class="panel" aria-live="polite">加载中…</div>
+          <div class="view-head"><h2 class="subhead">历史备份（仅可回退到上一个版本）</h2></div>
+          <div id="be-file-backups" class="panel" aria-live="polite">加载中…</div>
+          <div class="view-head"><h2 class="subhead">上线记录</h2></div>
+          <div id="be-file-records" class="panel" aria-live="polite">加载中…</div>
+        </div>
+      </div>
+      <div id="be-batch" hidden>
+        <form id="be-batch-query" class="query-bar">
+          <label class="query-field">IP 地址
+            <input type="text" id="be-batch-ip" placeholder="IP 或机器ID，支持模糊查询" autocomplete="off">
+          </label>
+          <label class="query-field">路径
+            <input type="text" id="be-batch-path" placeholder="路径，支持模糊查询" autocomplete="off">
+          </label>
+          <label class="query-field">标识
+            <input type="text" id="be-batch-mark" placeholder="标识，支持模糊查询" autocomplete="off">
+          </label>
+          <button type="submit" class="btn-quiet">查询</button>
+          <button type="button" class="btn-quiet" id="be-batch-reset">重置</button>
+        </form>
+        <div class="view-head">
+          <h2 class="subhead">配置汇总</h2>
+          <div class="actions">
+            <div class="range-buttons" id="be-batch-mode" role="group" aria-label="批量上线模式">
+              <button type="button" class="btn-quiet is-active" data-be-batch-mode="dir">目录上线</button>
+              <button type="button" class="btn-quiet" data-be-batch-mode="file">单文件上线</button>
+            </div>
+            <span class="chart-latest mono" id="be-batch-note">加载中…</span>
+            <button type="button" class="btn-quiet" id="be-batch-clear" disabled>清空选择</button>
+          </div>
+        </div>
+        <div class="panel file-keep">
+          <div class="fe-edit-row">
+            <input type="file" id="be-batch-input" aria-label="选择要上线的文件">
+            <button type="button" class="btn-approve" id="be-batch-upload" disabled>批量上传并上线</button>
+          </div>
+        </div>
+        <div id="be-batch-warn" class="run-result batch-warn" aria-live="polite"></div>
+        <div id="be-batch-result" class="run-result" aria-live="polite"></div>
+        <div id="be-batch-errors" class="run-result" aria-live="polite"></div>
+        <div class="panel file-keep">
+          <div id="be-batch-body" aria-live="polite">加载中…</div>
+        </div>
+      </div>
+    </section>
+    <section id="view-container" class="view" hidden aria-labelledby="h-container">
+      <div class="view-head">
+        <h1 id="h-container">容器管理</h1>
+        <button type="button" class="btn-quiet" id="container-refresh">刷新</button>
+      </div>
+      <div class="container-tabs" id="container-tabs" role="tablist" aria-label="容器类型">
+        <button type="button" class="btn-quiet is-active" data-container-tab="docker" role="tab">Docker</button>
+        <button type="button" class="btn-quiet" data-container-tab="k8s" role="tab">Kubernetes</button>
+      </div>
+      <form id="container-hosts-query" class="query-bar">
+        <label class="query-field">主机 IP
+          <input type="text" id="container-hosts-q-ip" placeholder="主机 IP，支持模糊查询">
+        </label>
+        <button type="submit" class="btn-quiet">查询</button>
+        <button type="button" class="btn-quiet" id="container-hosts-q-reset">重置</button>
+      </form>
+      <div class="view-head">
+        <h2 class="subhead">满足标签的主机</h2>
+        <span class="chart-latest mono" id="container-tag-note"></span>
+      </div>
+      <div id="container-hosts" class="panel" aria-live="polite">加载中…</div>
+      <div class="view-head">
+        <h2 class="subhead">只读查询</h2>
+        <span class="chart-latest mono" id="container-selected-note"></span>
+      </div>
+      <div class="panel container-query">
+        <div id="container-docker-form" class="container-form">
+          <label class="query-field">操作
+            <select id="container-docker-op">
+              <option value="version">version</option>
+              <option value="info">info</option>
+              <option value="ps">ps -a</option>
+              <option value="images">images</option>
+              <option value="logs">logs（末尾 200 行）</option>
+              <option value="stats">stats --no-stream</option>
+              <option value="network_ls">network ls</option>
+              <option value="volume_ls">volume ls</option>
+              <option value="system_df">system df</option>
+            </select>
+          </label>
+          <label class="query-field">容器名 / ID（logs 用）
+            <input type="text" id="container-docker-container" placeholder="如 app" autocomplete="off">
+          </label>
+          <button type="button" class="btn-approve" id="container-docker-run">执行查询</button>
+        </div>
+        <div id="container-k8s-form" class="container-form" hidden>
+          <label class="query-field">操作
+            <select id="container-k8s-op">
+              <option value="version">version --client</option>
+              <option value="cluster_info">cluster-info</option>
+              <option value="get">get</option>
+              <option value="describe">describe</option>
+              <option value="logs">logs（末尾 200 行）</option>
+              <option value="top_pods">top pods</option>
+              <option value="top_nodes">top nodes</option>
+              <option value="api_resources">api-resources</option>
+              <option value="current_context">config current-context</option>
+            </select>
+          </label>
+          <label class="query-field">namespace
+            <input type="text" id="container-k8s-ns" placeholder="default" autocomplete="off">
+          </label>
+          <label class="inline-check"><input type="checkbox" id="container-k8s-all"> 所有 namespace</label>
+          <label class="query-field">资源
+            <input type="text" id="container-k8s-resource" placeholder="pods / deployments / nodes" autocomplete="off">
+          </label>
+          <label class="query-field">资源名
+            <input type="text" id="container-k8s-name" placeholder="describe/get 用" autocomplete="off">
+          </label>
+          <label class="query-field">Pod
+            <input type="text" id="container-k8s-pod" placeholder="logs 用" autocomplete="off">
+          </label>
+          <label class="query-field">容器名
+            <input type="text" id="container-k8s-container" placeholder="可选" autocomplete="off">
+          </label>
+          <button type="button" class="btn-approve" id="container-k8s-run">执行查询</button>
+        </div>
+      </div>
+      <div id="container-result" class="run-result" aria-live="polite"></div>
+      <pre id="container-output" class="container-output" hidden></pre>
+    </section>
+    <section id="view-db" class="view" hidden aria-labelledby="h-db">
+      <div class="view-head">
+        <h1 id="h-db">数据库管理</h1>
+        <button type="button" class="btn-quiet" id="db-refresh">刷新</button>
+      </div>
+      <div class="container-tabs" id="db-tabs" role="tablist" aria-label="数据库管理">
+        <button type="button" class="btn-quiet is-active" data-db-tab="sources" role="tab">数据源配置</button>
+        <button type="button" class="btn-quiet" data-db-tab="query" role="tab">SQL 查询</button>
+      </div>
+      <div id="db-sources-panel">
+        <div class="view-head">
+          <h2 class="subhead">数据源清单</h2>
+          <div class="actions">
+            <span class="chart-latest mono" id="db-source-note"></span>
+            <button type="button" class="btn-approve" id="db-cfg-add">新增数据源</button>
+          </div>
+        </div>
+        <form id="db-sources-query" class="query-bar">
+          <label class="query-field">地址
+            <input type="text" id="db-sources-q-address" placeholder="主机:端口，支持模糊查询">
+          </label>
+          <label class="query-field">类型
+            <span class="combo">
+              <input type="text" id="db-sources-q-dialect" placeholder="mysql / postgres / oracle，支持模糊查询" autocomplete="off" aria-expanded="false" aria-controls="db-sources-q-dialect-menu">
+              <div id="db-sources-q-dialect-menu" class="combo-menu" role="listbox" hidden></div>
+            </span>
+          </label>
+          <button type="submit" class="btn-quiet">查询</button>
+          <button type="button" class="btn-quiet" id="db-sources-q-reset">重置</button>
+        </form>
+        <div id="db-sources" class="panel" aria-live="polite">加载中…</div>
+        <div id="db-cfg-result" class="run-result" aria-live="polite"></div>
+      </div>
+      <div id="db-query-panel" hidden>
+        <div class="view-head">
+          <h2 class="subhead">SQL 查询（只读 DQL）</h2>
+          <span class="chart-latest mono" id="db-query-note"></span>
+        </div>
+        <div class="panel container-query">
+          <div class="container-form">
+            <label class="query-field">数据源
+              <select id="db-query-source"></select>
+            </label>
+            <button type="button" class="btn-approve" id="db-query-run">执行查询</button>
+            <button type="button" class="btn-quiet" id="db-query-explain">EXPLAIN</button>
+          </div>
+          <textarea id="db-query-sql" class="db-sql" placeholder="SELECT ...（只允许只读 DQL，禁止写操作与多语句）" spellcheck="false"></textarea>
+        </div>
+        <div id="db-query-result" class="run-result" aria-live="polite"></div>
+        <div id="db-query-table" class="panel" aria-live="polite"></div>
+      </div>
+    </section>
+    <section id="view-files" class="view" hidden aria-labelledby="h-files">
+      <div class="view-head">
+        <h1 id="h-files">上传下载</h1>
+        <button type="button" class="btn-quiet" id="files-refresh">刷新</button>
+      </div>
+      <form id="files-form" class="query-bar">
+        <label class="query-field">目标主机
+          <span class="combo machine-combo">
+            <input type="text" id="files-machine-input" placeholder="搜索主机 IP / 机器ID，支持模糊查询" autocomplete="off" aria-expanded="false" aria-controls="files-machine-menu">
+            <input type="hidden" id="files-machine" value="">
+            <div id="files-machine-menu" class="combo-menu" role="listbox" hidden></div>
+          </span>
+        </label>
+        <label class="query-field">目标路径
+          <input type="text" id="files-path" placeholder="目标主机上的完整路径与文件名，如 /opt/app/app.jar" autocomplete="off">
+        </label>
+      </form>
+      <div class="file-actions">
+        <input type="file" id="files-input" aria-label="选择要上传的文件">
+        <button type="button" class="btn-approve" id="files-upload">上传</button>
+        <button type="button" class="btn-quiet" id="files-download">下载</button>
+        <button type="button" class="btn-quiet" id="files-backups-btn">查历史副本</button>
+      </div>
+      <div id="files-result" class="run-result" aria-live="polite"></div>
+      <div class="view-head">
+        <h2 class="subhead">历史副本</h2>
+        <span class="chart-latest mono" id="files-backup-note"></span>
+      </div>
+      <div id="files-backups" class="panel" aria-live="polite">填写目标路径后点击“查历史副本”</div>
+      <div class="view-head">
+        <h2 class="subhead">历史副本保留数量</h2>
+        <span class="chart-latest mono" id="files-keep-note"></span>
+      </div>
+      <div class="panel file-keep">
+        <span class="run-result">保留数量存在被管主机的 agent.json（fileBackupKeep，默认 5、范围 1~50），控制台只读；一天内多次上传只建当天第一份副本，超出保留数量的最旧副本会被删除。</span>
+      </div>
+    </section>
+    <section id="view-tokens" class="view" hidden aria-labelledby="h-tokens">
+      <div class="view-head">
+        <h1 id="h-tokens">口令管理</h1>
+        <button type="button" class="btn-quiet" id="tokens-refresh">刷新</button>
+      </div>
+      <div class="view-head"><h2 class="subhead">Token 列表（有效期一年，一账号一个有效 token；管理员可查看全部账号）</h2></div>
+      <div id="tokens-body" class="panel" aria-live="polite">加载中…</div>
+      <div class="panel token-panel">
+        <div class="query-bar">
+          <button type="button" class="btn-approve" id="token-create">新建 / 重新生成 Token</button>
+        </div>
+        <div id="token-result" class="run-result" aria-live="polite"></div>
+      </div>
+    </section>
+    <section id="view-profile" class="view" hidden aria-labelledby="h-profile">
+      <div class="view-head">
+        <h1 id="h-profile">个人中心</h1>
+        <button type="button" class="btn-quiet" id="profile-refresh">刷新</button>
+      </div>
+      <div class="view-head"><h2 class="subhead">账号信息</h2></div>
+      <div id="profile-info" class="panel" aria-live="polite">加载中…</div>
+      <div class="view-head"><h2 class="subhead">修改密码</h2></div>
+      <div class="panel file-keep">
+        <div class="fe-edit-row">
+          <input type="password" id="pw-old" placeholder="旧密码" autocomplete="current-password">
+          <input type="password" id="pw-new" placeholder="新密码（至少 12 位，三类字符）" autocomplete="new-password">
+          <input type="password" id="pw-confirm" placeholder="确认新密码" autocomplete="new-password">
+          <button type="button" class="btn-quiet" id="pw-generate">随机生成</button>
+          <button type="button" class="btn-approve" id="pw-change">修改密码</button>
+        </div>
+        <div id="pw-result" class="run-result" aria-live="polite"></div>
+      </div>
+    </section>
+    <section id="view-accounts" class="view" hidden aria-labelledby="h-accounts">
+      <div class="view-head">
+        <h1 id="h-accounts">账号管理</h1>
+        <div class="actions">
+          <button type="button" class="btn-approve" id="account-add">新增账号</button>
+          <button type="button" class="btn-quiet" id="accounts-refresh">刷新</button>
+        </div>
+      </div>
+      <div id="accounts-body" class="panel" aria-live="polite">加载中…</div>
+      <div id="account-result" class="run-result" aria-live="polite"></div>
+    </section>
+    <section id="view-roles" class="view" hidden aria-labelledby="h-roles">
+      <div class="view-head">
+        <h1 id="h-roles">角色管理</h1>
+        <div class="actions">
+          <button type="button" class="btn-approve" id="role-add">新增角色</button>
+          <button type="button" class="btn-quiet" id="roles-refresh">刷新</button>
+        </div>
+      </div>
+      <div id="roles-body" class="panel" aria-live="polite">加载中…</div>
+      <div id="role-result" class="run-result" aria-live="polite"></div>
+    </section>
+  </main>
+</div>
+<div id="fe-cfg-modal" class="modal-overlay" hidden>
+  <div class="modal-box modal-wide" role="dialog" aria-modal="true" aria-labelledby="fe-cfg-modal-title">
+    <div class="modal-head">
+      <h2 id="fe-cfg-modal-title">新增配置</h2>
+      <button type="button" class="btn-quiet" id="fe-cfg-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="fe-edit-row modal-form">
+      <input type="text" id="fe-cfg-mark" placeholder="标识（必填）" autocomplete="off">
+      <input type="text" id="fe-cfg-path" placeholder="目标父目录，如 /opt/web" autocomplete="off">
+      <input type="text" id="fe-cfg-dir" placeholder="前端包目录名，如 dist" autocomplete="off">
+      <input type="text" id="fe-cfg-note" placeholder="备注（可选）" autocomplete="off">
+    </div>
+    <div id="fe-cfg-modal-result" class="run-result" aria-live="polite"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="fe-cfg-cancel">取消</button>
+      <button type="button" class="btn-approve" id="fe-cfg-save">新增配置</button>
+    </div>
+  </div>
+</div>
+<div id="be-dir-cfg-modal" class="modal-overlay" hidden>
+  <div class="modal-box modal-wide" role="dialog" aria-modal="true" aria-labelledby="be-dir-cfg-modal-title">
+    <div class="modal-head">
+      <h2 id="be-dir-cfg-modal-title">新增配置</h2>
+      <button type="button" class="btn-quiet" id="be-dir-cfg-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="fe-edit-row modal-form">
+      <input type="text" id="be-dir-cfg-mark" placeholder="标识（必填）" autocomplete="off">
+      <input type="text" id="be-dir-cfg-path" placeholder="目标父目录，如 /opt/web" autocomplete="off">
+      <input type="text" id="be-dir-cfg-dir" placeholder="目录名，如 dist" autocomplete="off">
+      <input type="text" id="be-dir-cfg-note" placeholder="备注（可选）" autocomplete="off">
+    </div>
+    <div id="be-dir-cfg-modal-result" class="run-result" aria-live="polite"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="be-dir-cfg-cancel">取消</button>
+      <button type="button" class="btn-approve" id="be-dir-cfg-save">新增配置</button>
+    </div>
+  </div>
+</div>
+<div id="be-file-cfg-modal" class="modal-overlay" hidden>
+  <div class="modal-box modal-wide" role="dialog" aria-modal="true" aria-labelledby="be-file-cfg-modal-title">
+    <div class="modal-head">
+      <h2 id="be-file-cfg-modal-title">新增配置</h2>
+      <button type="button" class="btn-quiet" id="be-file-cfg-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="fe-edit-row modal-form">
+      <input type="text" id="be-file-cfg-mark" placeholder="标识（必填）" autocomplete="off">
+      <input type="text" id="be-file-cfg-path" placeholder="目标路径，如 /opt/app" autocomplete="off">
+      <input type="text" id="be-file-cfg-name" placeholder="文件名，如 app.jar" autocomplete="off">
+      <input type="text" id="be-file-cfg-stop" placeholder="停进程脚本（相对路径），如 stop.sh" autocomplete="off">
+      <input type="text" id="be-file-cfg-start" placeholder="启动进程脚本（相对路径），如 start.sh" autocomplete="off">
+      <input type="text" id="be-file-cfg-note" placeholder="备注（可选）" autocomplete="off">
+    </div>
+    <div id="be-file-cfg-modal-result" class="run-result" aria-live="polite"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="be-file-cfg-cancel">取消</button>
+      <button type="button" class="btn-approve" id="be-file-cfg-save">新增配置</button>
+    </div>
+  </div>
+</div>
+<div id="process-cfg-modal" class="modal-overlay" hidden>
+  <div class="modal-box modal-wide" role="dialog" aria-modal="true" aria-labelledby="process-cfg-modal-title">
+    <div class="modal-head">
+      <h2 id="process-cfg-modal-title">新增配置</h2>
+      <button type="button" class="btn-quiet" id="process-cfg-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="fe-edit-row modal-form">
+      <input type="text" id="process-cfg-mark" placeholder="标识（必填），如 订单服务" autocomplete="off">
+      <input type="text" id="process-cfg-path" placeholder="目录，如 /opt/app" autocomplete="off">
+      <input type="text" id="process-cfg-start" placeholder="启动脚本（目录下相对路径），如 start.sh" autocomplete="off">
+      <input type="text" id="process-cfg-stop" placeholder="停止脚本（目录下相对路径），如 stop.sh" autocomplete="off">
+      <input type="text" id="process-cfg-note" placeholder="备注（可选）" autocomplete="off">
+    </div>
+    <div id="process-cfg-modal-result" class="run-result" aria-live="polite"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="process-cfg-cancel">取消</button>
+      <button type="button" class="btn-approve" id="process-cfg-save">新增配置</button>
+    </div>
+  </div>
+</div>
+<div id="db-cfg-modal" class="modal-overlay" hidden>
+  <div class="modal-box modal-wide" role="dialog" aria-modal="true" aria-labelledby="db-cfg-modal-title">
+    <div class="modal-head">
+      <h2 id="db-cfg-modal-title">新增数据源</h2>
+      <button type="button" class="btn-quiet" id="db-cfg-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="fe-edit-row modal-form">
+      <input type="text" id="db-cfg-name" placeholder="名称，如 生产订单库" autocomplete="off">
+      <select id="db-cfg-dialect" aria-label="数据库类型">
+        <option value="mysql">MySQL</option>
+        <option value="postgres">PostgreSQL</option>
+        <option value="oracle">Oracle</option>
+      </select>
+      <input type="text" id="db-cfg-host" placeholder="主机 IP / 域名" autocomplete="off">
+      <input type="number" id="db-cfg-port" min="1" max="65535" placeholder="端口" value="3306">
+      <input type="text" id="db-cfg-database" placeholder="数据库名 / Oracle 服务名" autocomplete="off">
+      <input type="text" id="db-cfg-username" placeholder="用户名" autocomplete="off">
+      <input type="password" id="db-cfg-password" placeholder="密码（编辑留空则不变）" autocomplete="new-password">
+      <select id="db-cfg-tls" aria-label="TLS 模式">
+        <option value="disable">TLS: disable</option>
+        <option value="require">TLS: require</option>
+        <option value="skip-verify">TLS: skip-verify</option>
+        <option value="preferred">TLS: preferred</option>
+        <option value="verify-full">TLS: verify-full</option>
+      </select>
+      <label class="inline-check"><input type="checkbox" id="db-cfg-enabled" checked> 启用</label>
+    </div>
+    <div id="db-cfg-modal-result" class="run-result" aria-live="polite"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="db-cfg-cancel">取消</button>
+      <button type="button" class="btn-approve" id="db-cfg-save">新增数据源</button>
+    </div>
+  </div>
+</div>
+<div id="account-modal" class="modal-overlay" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="account-form-title">
+    <div class="modal-head">
+      <h2 id="account-form-title">新增账号</h2>
+      <button type="button" class="btn-quiet" id="account-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="fe-edit-row modal-form">
+      <input type="text" id="account-id" placeholder="账号 ID" autocomplete="off">
+      <input type="text" id="account-name" placeholder="姓名" autocomplete="off">
+      <div class="role-picker">
+        <button type="button" class="btn-quiet" id="account-roles-open">选择角色</button>
+        <span id="account-roles-display" class="role-picker-text">未选择角色</span>
+      </div>
+      <input type="password" id="account-password" placeholder="初始密码（留空自动生成）" autocomplete="new-password">
+      <label class="inline-check"><input type="checkbox" id="account-must-change" checked> 首次登录改密</label>
+    </div>
+    <div id="account-modal-result" class="run-result" aria-live="polite"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="account-cancel">取消</button>
+      <button type="button" class="btn-approve" id="account-save">保存账号</button>
+    </div>
+  </div>
+</div>
+<div id="role-form-modal" class="modal-overlay" hidden>
+  <div class="modal-box modal-wide" role="dialog" aria-modal="true" aria-labelledby="role-form-title">
+    <div class="modal-head">
+      <h2 id="role-form-title">新增角色</h2>
+      <button type="button" class="btn-quiet" id="role-form-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="fe-edit-row modal-form">
+      <input type="text" id="role-name" placeholder="角色名称" autocomplete="off">
+      <input type="text" id="role-desc" placeholder="描述" autocomplete="off">
+      <label class="inline-check"><input type="checkbox" id="role-enabled" checked> 启用</label>
+    </div>
+    <div id="role-perms" class="perm-grid"></div>
+    <div id="role-modal-result" class="run-result" aria-live="polite"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="role-cancel">取消</button>
+      <button type="button" class="btn-approve" id="role-save">保存角色</button>
+    </div>
+  </div>
+</div>
+<div id="token-edit-modal" class="modal-overlay" hidden>
+  <div class="modal-box modal-wide" role="dialog" aria-modal="true" aria-labelledby="token-edit-modal-title">
+    <div class="modal-head">
+      <h2 id="token-edit-modal-title">编辑 Token 权限</h2>
+      <button type="button" class="btn-quiet" id="token-edit-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div id="token-edit-info" class="chart-latest mono modal-form"></div>
+    <div id="token-edit-result" class="run-result" aria-live="polite"></div>
+    <details id="token-perms-fold" class="perm-fold">
+      <summary><span>Token 权限范围</span><span id="token-perms-summary" class="perm-fold-summary"></span></summary>
+      <div id="token-perms" class="perm-grid"></div>
+    </details>
+    <div class="modal-actions">
+      <button type="button" class="btn-quiet" id="token-edit-cancel">取消</button>
+      <button type="button" class="btn-approve" id="token-edit-save">保存权限</button>
+    </div>
+  </div>
+</div>
+<div id="role-modal" class="modal-overlay" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="role-modal-title">
+    <div class="modal-head">
+      <h2 id="role-modal-title">选择角色（可多选）</h2>
+      <button type="button" class="btn-quiet" id="role-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div id="role-modal-list" class="role-checks"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-approve" id="role-modal-ok">确定</button>
+      <button type="button" class="btn-quiet" id="role-modal-cancel">取消</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

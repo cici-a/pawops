@@ -1,0 +1,11 @@
+# daily cleanup
+5 1 * * * cd /srv/app/demo;bash cleanup.sh >cleanup.log
+# disabled legacy job
+#10 2 * * * cd /srv/app/demo;bash legacy.sh >legacy.log
+#####9 9 * * * cd /srv/app/demo;bash old.sh >old.log
+# blank label
+#
+# report job
+30 3 * * * cd /srv/app/demo; bash report.sh daily >report.log
+# sync job
+2 6 * * * cd /srv/app/demo/sync ; bash sync_job.sh sync_job >sync_job.log
