@@ -20,7 +20,7 @@
     roles: loadRoles
   };
   var current = "approvals";
-  var me = { userId: "", isAdmin: false, perms: [], mustChangePassword: false };
+  var me = { userId: "", isAdmin: false, perms: [], mustChangePassword: false, diskUsage: true, procScan: true, sessionIdleSeconds: 14400 };
   var MENUS = [
     { key: "approvals", label: "审批管理" },
     { key: "machines", label: "主机信息" },
@@ -36,6 +36,22 @@
   ];
   var machineId = null;
   var machineRange = "7d";
+  var diskUsageMachine = null;
+  var diskUsageJobId = null;
+  var diskUsageTimer = null;
+  var diskUsagePollCount = 0;
+  var diskUsageBusy = false;
+  var diskUsageTab = "dirs";
+  var diskUsageResult = null;
+  var diskUsageMount = "";
+  var diskUsageMounts = [];
+  var diskUsageMountsLoaded = false;
+  var diskUsageCaps = null;
+  var procScanMachine = null;
+  var procScanBusy = false;
+  var procScanResult = null;
+  var procScanCaps = null;
+  var procScanSeq = 0;
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -81,11 +97,31 @@
     return el("table", null, [thead, tbody]);
   }
 
+  var loginRedirecting = false;
+  function redirectToLogin() {
+    if (loginRedirecting) return;
+    loginRedirecting = true;
+    stopIdleWatch();
+    location.href = "/console";
+  }
+
   function getJSON(url, opts) {
-    return fetch(url, Object.assign({
+    opts = opts || {};
+    var headers = { "Accept": "application/json", "X-Paw-Activity": "1" };
+    if (opts.headers) {
+      Object.keys(opts.headers).forEach(function (k) {
+        headers[k] = opts.headers[k];
+      });
+    }
+    var init = Object.assign({}, opts, {
       credentials: "same-origin",
-      headers: { "Accept": "application/json" }
-    }, opts || {})).then(function (res) {
+      headers: headers
+    });
+    return fetch(url, init).then(function (res) {
+      if (res.status === 401) {
+        redirectToLogin();
+        throw new Error("登录已过期，请重新登录");
+      }
       return res.json().catch(function () { return null; }).then(function (body) {
         if (!res.ok) {
           var msg = body && body.error ? body.error : ("请求失败 (" + res.status + ")");
@@ -94,6 +130,67 @@
         }
         return body;
       });
+    });
+  }
+
+  // ── 空闲自动退出（默认 4 小时无操作） ─────────────
+  var IDLE_TIMEOUT_MS = 4 * 60 * 60 * 1000;
+  var idleTimer = null;
+  var idleListenersBound = false;
+  var lastActivity = Date.now();
+  var idleLoggingOut = false;
+
+  function idleTimeoutMs() {
+    var secs = Number(me && me.sessionIdleSeconds);
+    if (isFinite(secs) && secs > 0) return secs * 1000;
+    return IDLE_TIMEOUT_MS;
+  }
+
+  function markActivity() {
+    lastActivity = Date.now();
+  }
+
+  function checkIdle() {
+    if (idleLoggingOut) return;
+    if (Date.now() - lastActivity >= idleTimeoutMs()) autoLogout();
+  }
+
+  function bindIdleListeners() {
+    if (idleListenersBound) return;
+    idleListenersBound = true;
+    ["mousemove", "mousedown", "keydown", "wheel", "touchstart", "input", "scroll"].forEach(function (ev) {
+      document.addEventListener(ev, markActivity, { passive: true });
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) checkIdle();
+    });
+  }
+
+  function stopIdleWatch() {
+    if (idleTimer) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+    }
+  }
+
+  function startIdleWatch() {
+    bindIdleListeners();
+    lastActivity = Date.now();
+    if (idleTimer) return;
+    idleTimer = setInterval(checkIdle, 30000);
+  }
+
+  function autoLogout() {
+    if (idleLoggingOut) return;
+    idleLoggingOut = true;
+    stopIdleWatch();
+    fetch("/console/api/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: "{}"
+    }).catch(function () {}).then(function () {
+      location.href = "/console";
     });
   }
 
@@ -1286,6 +1383,10 @@
   function loadMe() {
     return getJSON("/console/api/auth/me").then(function (info) {
       me = info || me;
+      if (me.diskUsage !== false) me.diskUsage = true;
+      if (me.procScan !== false) me.procScan = true;
+      if (!(Number(me.sessionIdleSeconds) > 0)) me.sessionIdleSeconds = 14400;
+      startIdleWatch();
       var who = document.getElementById("whoami");
       if (who) who.textContent = "当前账号：" + (me.userId || "") + (me.isAdmin ? "（管理员）" : "");
       var settingsMenu = document.getElementById("settings-menu");
@@ -1303,7 +1404,7 @@
       if (!me.mustChangePassword && loaders[current]) loaders[current]();
       return me;
     }).catch(function () {
-      location.href = "/console";
+      redirectToLogin();
     });
   }
 
@@ -3989,6 +4090,8 @@
   }
 
   function show(view) {
+    resetDiskUsage();
+    resetProcessAnalysis();
     if (me.mustChangePassword && view !== "profile") view = "profile";
     if (views.indexOf(view) === -1) view = "approvals";
     current = view;
@@ -4450,6 +4553,12 @@
       var n = document.getElementById(id);
       if (n) n.addEventListener("change", loadBeFileState);
     });
+    var diskUsageBtn = document.getElementById("machine-disk-usage-btn");
+    if (diskUsageBtn) diskUsageBtn.addEventListener("click", startDiskUsage);
+    var procScanBtn = document.getElementById("machine-processes-btn");
+    if (procScanBtn) procScanBtn.addEventListener("click", startProcessAnalysis);
+    var diskUsageMountSelect = document.getElementById("machine-disk-usage-mount");
+    if (diskUsageMountSelect) diskUsageMountSelect.addEventListener("change", onDiskUsageMountChange);
     var rangeBox = document.getElementById("machine-range");
     if (rangeBox) {
       rangeBox.addEventListener("click", function (ev) {
@@ -4479,6 +4588,8 @@
   }
 
   function showMachine(id) {
+    resetDiskUsage();
+    resetProcessAnalysis();
     machineId = id;
     views.forEach(function (v) {
       var section = document.getElementById("view-" + v);
@@ -4504,14 +4615,18 @@
   function loadMachineDetail() {
     var infoBox = document.getElementById("machine-info");
     var chartsBox = document.getElementById("machine-charts");
+    var reqId = machineId;
     infoBox.textContent = "加载中…";
     chartsBox.textContent = "加载中…";
     getJSON("/console/api/machines/" + encodeURIComponent(machineId) + "?range=" + machineRange)
       .then(function (d) {
+        if (reqId !== machineId) return;
         var m = d.machine || {};
         document.getElementById("h-machine").textContent = "主机详情 · " + (m.hostIp || m.id || machineId);
         renderMachineInfo(infoBox, m);
         renderCharts(chartsBox, d.series || []);
+        updateDiskUsageButton(m);
+        updateProcessButton(m);
       })
       .catch(function (err) {
         infoBox.textContent = "";
@@ -4530,12 +4645,15 @@
     note.textContent = "";
     getJSON("/console/api/machines/" + encodeURIComponent(id) + "/disk")
       .then(function (d) {
+        if (id !== machineId) return;
         if (d.error) {
+          rebuildDiskUsageMountOptions([]);
           box.textContent = "";
           box.appendChild(errorBox(d.error));
           return;
         }
         var rows = d.rows || [];
+        rebuildDiskUsageMountOptions(rows);
         if (!rows.length) {
           box.textContent = "";
           box.appendChild(empty("节点没有返回磁盘信息"));
@@ -4558,8 +4676,715 @@
         if (d.collectedAt) note.textContent = "采集于 " + fmtTime(d.collectedAt);
       })
       .catch(function (err) {
+        if (id !== machineId) return;
+        rebuildDiskUsageMountOptions([]);
         box.textContent = "";
         box.appendChild(errorBox(err.message));
+      });
+  }
+
+  function stopDiskUsagePoll() {
+    if (diskUsageTimer) {
+      clearTimeout(diskUsageTimer);
+      diskUsageTimer = null;
+    }
+    diskUsageJobId = null;
+    diskUsagePollCount = 0;
+  }
+
+  var DISK_USAGE_SKIP_TYPES = {
+    tmpfs: true, devtmpfs: true, proc: true, sysfs: true, devpts: true,
+    cgroup: true, cgroup2: true, pstore: true, securityfs: true, debugfs: true,
+    tracefs: true, configfs: true, fusectl: true, mqueue: true, hugetlbfs: true,
+    binfmt_misc: true, autofs: true, rpc_pipefs: true, nsfs: true, bpf: true,
+    efivarfs: true, selinuxfs: true, ramfs: true, nfsd: true, rootfs: true,
+    devfs: true
+  };
+  var DISK_USAGE_SKIP_PREFIXES = [
+    "fuse.", "fuse", "nfs", "smb", "cifs", "sshfs", "davfs", "9p",
+    "ceph", "glusterfs", "afs", "lustre", "gpfs", "beegfs"
+  ];
+
+  function isAnalyzableDiskType(type) {
+    var t = String(type == null ? "" : type).trim().toLowerCase();
+    if (!t) return true;
+    if (DISK_USAGE_SKIP_TYPES[t]) return false;
+    for (var i = 0; i < DISK_USAGE_SKIP_PREFIXES.length; i++) {
+      if (t.indexOf(DISK_USAGE_SKIP_PREFIXES[i]) === 0) return false;
+    }
+    return true;
+  }
+
+  function setDiskUsageMountPlaceholder(select) {
+    if (!select) return;
+    select.textContent = "";
+    select.appendChild(el("option", { value: "", text: "选择挂载点" }));
+    select.value = "";
+  }
+
+  function rebuildDiskUsageMountOptions(rows) {
+    var select = document.getElementById("machine-disk-usage-mount");
+    diskUsageMounts = [];
+    diskUsageMount = "";
+    diskUsageMountsLoaded = true;
+    if (!select) return;
+    setDiskUsageMountPlaceholder(select);
+    var seen = {};
+    (rows || []).forEach(function (r) {
+      if (!r || !r.mountPoint) return;
+      var mp = String(r.mountPoint);
+      if (!isAnalyzableDiskType(r.type)) return;
+      if (seen[mp]) return;
+      seen[mp] = true;
+      var typeText = r.type != null && r.type !== "" ? r.type : "—";
+      var pctText = r.usePct != null && r.usePct !== "" ? r.usePct + "%" : "—";
+      select.appendChild(el("option", {
+        value: mp,
+        text: mp + "（" + typeText + "，" + pctText + "）"
+      }));
+      diskUsageMounts.push(mp);
+    });
+    select.value = "";
+    syncDiskUsageControls();
+  }
+
+  function resetDiskUsage() {
+    stopDiskUsagePoll();
+    diskUsageMachine = null;
+    diskUsageBusy = false;
+    diskUsageTab = "dirs";
+    diskUsageResult = null;
+    diskUsageMount = "";
+    diskUsageMounts = [];
+    diskUsageMountsLoaded = false;
+    diskUsageCaps = null;
+    var box = document.getElementById("machine-disk-usage");
+    if (box) {
+      box.textContent = "";
+      box.hidden = true;
+    }
+    var btn = document.getElementById("machine-disk-usage-btn");
+    if (btn) {
+      btn.textContent = "容量分析";
+      btn.disabled = true;
+      btn.title = "";
+      btn.hidden = true;
+    }
+    var select = document.getElementById("machine-disk-usage-mount");
+    if (select) {
+      setDiskUsageMountPlaceholder(select);
+      select.disabled = true;
+      select.title = "";
+      select.hidden = me.diskUsage === false;
+    }
+  }
+
+  function syncDiskUsageControls() {
+    var select = document.getElementById("machine-disk-usage-mount");
+    var btn = document.getElementById("machine-disk-usage-btn");
+    var box = document.getElementById("machine-disk-usage");
+    if (!btn) return;
+    if (me.diskUsage === false) {
+      if (select) {
+        select.hidden = true;
+        select.disabled = true;
+        select.title = "";
+      }
+      btn.hidden = true;
+      btn.disabled = true;
+      btn.title = "";
+      if (box) {
+        box.textContent = "";
+        box.hidden = true;
+      }
+      return;
+    }
+    btn.hidden = false;
+    if (select) select.hidden = false;
+    if (diskUsageCaps == null) {
+      if (select) { select.disabled = true; select.title = ""; }
+      btn.disabled = true;
+      btn.title = "";
+      return;
+    }
+    if (diskUsageCaps.indexOf("diskusage") < 0) {
+      if (select) { select.disabled = true; select.title = "节点不支持容量分析（需升级 agent）"; }
+      btn.disabled = true;
+      btn.title = "节点不支持容量分析（需升级 agent）";
+      return;
+    }
+    if (!diskUsageMountsLoaded) {
+      if (select) { select.disabled = true; select.title = ""; }
+      btn.disabled = true;
+      btn.title = "";
+      return;
+    }
+    if (!diskUsageMounts.length) {
+      if (select) { select.disabled = true; select.title = "没有可分析的本地挂载点"; }
+      btn.disabled = true;
+      btn.title = "没有可分析的本地挂载点";
+      return;
+    }
+    if (select) {
+      select.disabled = diskUsageBusy;
+      select.title = "";
+    }
+    if (diskUsageBusy) {
+      btn.disabled = true;
+      btn.title = "";
+      return;
+    }
+    if (!diskUsageMount) {
+      btn.disabled = true;
+      btn.title = "请先选择挂载点";
+      return;
+    }
+    btn.disabled = false;
+    btn.title = "";
+  }
+
+  function onDiskUsageMountChange() {
+    var select = document.getElementById("machine-disk-usage-mount");
+    diskUsageMount = select ? select.value : "";
+    if (!diskUsageBusy) {
+      var box = document.getElementById("machine-disk-usage");
+      if (box) {
+        box.textContent = "";
+        box.hidden = true;
+      }
+      var btn = document.getElementById("machine-disk-usage-btn");
+      if (btn) btn.textContent = "容量分析";
+      diskUsageResult = null;
+    }
+    syncDiskUsageControls();
+  }
+
+  function updateDiskUsageButton(m) {
+    diskUsageCaps = (m && m.capabilities) || [];
+    syncDiskUsageControls();
+  }
+
+  function startDiskUsage() {
+    var btn = document.getElementById("machine-disk-usage-btn");
+    var box = document.getElementById("machine-disk-usage");
+    var select = document.getElementById("machine-disk-usage-mount");
+    if (!btn || btn.disabled || diskUsageBusy || !machineId) return;
+    var mp = select ? select.value : "";
+    if (!mp) {
+      syncDiskUsageControls();
+      return;
+    }
+    diskUsageMount = mp;
+    stopDiskUsagePoll();
+    var id = machineId;
+    diskUsageMachine = id;
+    diskUsageBusy = true;
+    diskUsageTab = "dirs";
+    diskUsageResult = null;
+    if (box) {
+      box.hidden = false;
+      box.textContent = "";
+      box.appendChild(el("div", { class: "disk-usage-status", text: "扫描中… · 挂载点 " + mp }));
+    }
+    btn.textContent = "分析中…";
+    btn.title = "";
+    syncDiskUsageControls();
+    getJSON("/console/api/machines/" + encodeURIComponent(id) + "/disk/usage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ mountPoint: mp })
+    }).then(function (res) {
+      if (diskUsageMachine !== id) return;
+      var jobId = res && res.jobId;
+      if (!jobId) throw new Error("服务端未返回任务编号");
+      diskUsageJobId = jobId;
+      diskUsagePollCount = 0;
+      pollDiskUsage(id, jobId);
+    }).catch(function (err) {
+      if (diskUsageMachine !== id) return;
+      diskUsageFail(err && err.message ? err.message : "容量分析启动失败");
+    });
+  }
+
+  function pollDiskUsage(id, jobId) {
+    if (diskUsageMachine !== id || diskUsageJobId !== jobId) return;
+    if (diskUsagePollCount >= 120) {
+      diskUsageFail("分析超时，请重试");
+      return;
+    }
+    diskUsagePollCount += 1;
+    getJSON("/console/api/machines/" + encodeURIComponent(id) + "/disk/usage?jobId=" + encodeURIComponent(jobId), {
+      headers: { "Accept": "application/json", "X-Paw-Activity": "0" }
+    })
+      .then(function (st) {
+        if (diskUsageMachine !== id || diskUsageJobId !== jobId) return;
+        if (!st) {
+          diskUsageFail("容量分析返回为空");
+          return;
+        }
+        if (st.state === "done") {
+          stopDiskUsagePoll();
+          diskUsageBusy = false;
+          diskUsageResult = st.result || {};
+          renderDiskUsage(st, diskUsageResult);
+          diskUsageFinishButton();
+          return;
+        }
+        if (st.state === "failed" || st.state === "unknown") {
+          var msg = st.error || (st.state === "unknown" ? "任务状态未知，请重试" : "容量分析失败");
+          diskUsageFail(msg);
+          return;
+        }
+        if (diskUsagePollCount >= 120) {
+          diskUsageFail("分析超时，请重试");
+          return;
+        }
+        diskUsageTimer = setTimeout(function () {
+          diskUsageTimer = null;
+          pollDiskUsage(id, jobId);
+        }, 1000);
+      })
+      .catch(function (err) {
+        if (diskUsageMachine !== id || diskUsageJobId !== jobId) return;
+        diskUsageFail(err && err.message ? err.message : "容量分析轮询失败");
+      });
+  }
+
+  function diskUsageFail(msg) {
+    stopDiskUsagePoll();
+    diskUsageBusy = false;
+    var box = document.getElementById("machine-disk-usage");
+    if (box) {
+      box.hidden = false;
+      box.textContent = "";
+      box.appendChild(errorBox(msg || "容量分析失败"));
+    }
+    diskUsageFinishButton();
+  }
+
+  function diskUsageFinishButton() {
+    var btn = document.getElementById("machine-disk-usage-btn");
+    if (!btn) return;
+    btn.textContent = "重新分析";
+    syncDiskUsageControls();
+  }
+
+  function renderDiskUsage(st, result) {
+    var box = document.getElementById("machine-disk-usage");
+    if (!box) return;
+    var res = result || {};
+    box.hidden = false;
+    box.textContent = "";
+    var status = "扫描完成 · 耗时 " + (res.durationMs != null ? res.durationMs : 0) + " ms";
+    var mountPoint = res.mountPoint || diskUsageMount;
+    if (mountPoint) status += " · 挂载点 " + mountPoint;
+    status += " · 条目 " + (res.scannedEntries != null ? res.scannedEntries : 0) +
+      "（目录 " + (res.scannedDirs != null ? res.scannedDirs : 0) +
+      " / 文件 " + (res.scannedFiles != null ? res.scannedFiles : 0) + "）";
+    if (res.skipped) status += " · 跳过 " + res.skipped;
+    var fsCount = (res.filesystems || []).length;
+    if (fsCount) status += " · 文件系统 " + fsCount;
+    if (st && st.finishedAt) status += " · 完成于 " + fmtTime(st.finishedAt);
+    box.appendChild(el("div", { class: "disk-usage-status", text: status }));
+    if (res.truncated) {
+      box.appendChild(el("div", { class: "disk-usage-warn", text: "结果不完整：" + (res.truncatedReason || "扫描被截断") }));
+    }
+
+    var tabBox = el("div", { class: "container-tabs", role: "tablist", "aria-label": "容量分析结果" });
+    var dirBtn = el("button", {
+      type: "button", class: "btn-quiet", role: "tab", text: "目录 TOP10",
+      "data-disk-tab": "dirs", "aria-controls": "machine-disk-usage-body"
+    });
+    var fileBtn = el("button", {
+      type: "button", class: "btn-quiet", role: "tab", text: "文件 TOP10",
+      "data-disk-tab": "files", "aria-controls": "machine-disk-usage-body"
+    });
+    var body = el("div", { id: "machine-disk-usage-body", role: "tabpanel" });
+
+    function paint() {
+      Array.prototype.forEach.call(tabBox.querySelectorAll("button"), function (b) {
+        var on = b.getAttribute("data-disk-tab") === diskUsageTab;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      body.textContent = "";
+      var files = diskUsageTab === "files";
+      var items = files ? (res.topFiles || []) : (res.topDirs || []);
+      if (!items.length) {
+        body.appendChild(empty("没有可展示的数据"));
+        return;
+      }
+      var headers = ["排名", files ? "文件路径" : "目录路径", "占用", "使用率", "挂载点"];
+      var rows = items.map(function (it, idx) {
+        var rank = it.rank != null ? it.rank : (idx + 1);
+        var pct = Number(it.usagePct);
+        if (!isFinite(pct)) pct = 0;
+        return el("tr", null, [
+          el("td", { text: String(rank) }),
+          el("td", null, [el("span", { class: "mono", text: it.path || "—" })]),
+          el("td", { text: fmtValue(it.size, "B") }),
+          el("td", { text: pct.toFixed(2) + "%" }),
+          el("td", null, [el("span", { class: "mono", text: it.mountPoint || "—" })])
+        ]);
+      });
+      body.appendChild(panel(table(headers, rows)));
+    }
+
+    dirBtn.addEventListener("click", function () { diskUsageTab = "dirs"; paint(); });
+    fileBtn.addEventListener("click", function () { diskUsageTab = "files"; paint(); });
+    tabBox.appendChild(dirBtn);
+    tabBox.appendChild(fileBtn);
+    box.appendChild(tabBox);
+    box.appendChild(body);
+    paint();
+  }
+
+  // ── 主机详情：进程解析 ────────────────────────────
+
+  function fmtBytes(n) {
+    if (n == null || n === "") return "—";
+    var v = Number(n);
+    if (!isFinite(v)) return "—";
+    var units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    var i = 0;
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i += 1;
+    }
+    return (i === 0 ? String(v) : v.toFixed(1)) + " " + units[i];
+  }
+
+  function fmtPct(v) {
+    if (v == null || v === "") return "—";
+    var n = Number(v);
+    if (!isFinite(n)) return "—";
+    return n.toFixed(2) + "%";
+  }
+
+  function fmtDuration(sec) {
+    if (sec == null || sec === "") return "—";
+    var s = Number(sec);
+    if (!isFinite(s) || s < 0) return "—";
+    s = Math.floor(s);
+    var d = Math.floor(s / 86400); s %= 86400;
+    var h = Math.floor(s / 3600); s %= 3600;
+    var m = Math.floor(s / 60); s %= 60;
+    var out = "";
+    if (d > 0) out += d + "天";
+    if (h > 0 || d > 0) out += h + "小时";
+    if (m > 0 || h > 0 || d > 0) out += m + "分";
+    out += s + "秒";
+    return out;
+  }
+
+  function fmtCpuTimeMs(ms) {
+    if (ms == null || ms === "") return "—";
+    var n = Number(ms);
+    if (!isFinite(n) || n < 0) return "—";
+    if (n < 60000) return (n / 1000).toFixed(2) + " s";
+    return fmtDuration(n / 1000);
+  }
+
+  function procUnavailable(detail, names) {
+    var un = detail && Array.isArray(detail.unavailable) ? detail.unavailable : [];
+    for (var i = 0; i < names.length; i += 1) {
+      if (un.indexOf(names[i]) >= 0) return true;
+    }
+    return false;
+  }
+
+  function procFieldValue(detail, names, raw, formatter) {
+    if (names && names.length && procUnavailable(detail, names)) return "无权限读取";
+    if (raw == null || raw === "") return "—";
+    if (formatter) return formatter(raw);
+    return String(raw);
+  }
+
+  function procWarnBlock(lines, title) {
+    var wrap = el("div", { class: "proc-warn" });
+    if (title) wrap.appendChild(el("div", { class: "proc-warn-title", text: title }));
+    var ul = el("ul", { class: "proc-warn-list" });
+    (lines || []).forEach(function (line) {
+      ul.appendChild(el("li", { text: String(line) }));
+    });
+    wrap.appendChild(ul);
+    return wrap;
+  }
+
+  function procNicePriority(d) {
+    var nice = d.nice != null && d.nice !== "" ? String(d.nice) : "—";
+    var prio = d.priority != null && d.priority !== "" ? String(d.priority) : "—";
+    if (nice === "—" && prio === "—") return "—";
+    return nice + " / " + prio;
+  }
+
+  function procDetailCard(title, detail) {
+    var d = detail || {};
+    var card = el("div", { class: "proc-detail-card" });
+    card.appendChild(el("div", { class: "proc-detail-title", text: title }));
+    var warns = Array.isArray(d.warnings) ? d.warnings.filter(Boolean) : [];
+    if (warns.length) card.appendChild(procWarnBlock(warns, "权限提示"));
+    var fields = [
+      ["PID", procFieldValue(d, null, d.pid), false],
+      ["PPID", procFieldValue(d, null, d.ppid), false],
+      ["进程名", procFieldValue(d, null, d.name), false],
+      ["用户", procFieldValue(d, null, d.user), false],
+      ["状态", procFieldValue(d, ["status", "state"], d.state), false],
+      ["CPU%", procFieldValue(d, null, d.cpuPct, fmtPct), false],
+      ["内存%", procFieldValue(d, null, d.memPct, fmtPct), false],
+      ["RSS", procFieldValue(d, null, d.rssBytes, fmtBytes), false],
+      ["VMS", procFieldValue(d, null, d.vmsBytes, fmtBytes), false],
+      ["Swap", procFieldValue(d, null, d.swapBytes, fmtBytes), false],
+      ["线程数", procFieldValue(d, null, d.threads), false],
+      ["Nice / Priority", procNicePriority(d), false],
+      ["启动时间", procFieldValue(d, null, d.startedAt, fmtTime), false],
+      ["运行时长", procFieldValue(d, null, d.runTimeSeconds, fmtDuration), false],
+      ["CPU 时间", procFieldValue(d, null, d.cpuTimeMs, fmtCpuTimeMs), false],
+      ["可执行文件", procFieldValue(d, ["exe"], d.exe), true],
+      ["工作目录", procFieldValue(d, ["cwd"], d.cwd), true],
+      ["命令行", procFieldValue(d, ["cmdline"], d.cmdline), true],
+      ["文件描述符数", procFieldValue(d, ["fd", "fdCount"], d.fdCount), false],
+      ["自愿上下文切换", procFieldValue(d, null, d.voluntaryCtxSwitches), false],
+      ["非自愿上下文切换", procFieldValue(d, null, d.nonvoluntaryCtxSwitches), false]
+    ];
+    var grid = el("div", { class: "proc-detail-grid" });
+    fields.forEach(function (f) {
+      var val = f[1];
+      var valNode = el("span", {
+        class: "proc-field-value mono" + (val === "无权限读取" ? " is-denied" : ""),
+        text: val
+      });
+      grid.appendChild(el("div", { class: "proc-field" + (f[2] ? " is-wide" : "") }, [
+        el("span", { class: "proc-field-label", text: f[0] }),
+        valNode
+      ]));
+    });
+    card.appendChild(grid);
+    return card;
+  }
+
+  function procMergeDetails(a, b) {
+    var out = {};
+    Object.keys(a || {}).forEach(function (k) { out[k] = a[k]; });
+    Object.keys(b || {}).forEach(function (k) {
+      if (out[k] == null || out[k] === "") out[k] = b[k];
+    });
+    var un = [];
+    [a, b].forEach(function (d) {
+      (d && Array.isArray(d.unavailable) ? d.unavailable : []).forEach(function (x) {
+        if (un.indexOf(x) < 0) un.push(x);
+      });
+    });
+    out.unavailable = un;
+    var warns = [];
+    [a, b].forEach(function (d) {
+      (d && Array.isArray(d.warnings) ? d.warnings : []).forEach(function (x) {
+        if (x && warns.indexOf(x) < 0) warns.push(x);
+      });
+    });
+    out.warnings = warns;
+    return out;
+  }
+
+  function procTopTable(title, items, kind, unavailableFor) {
+    var wrap = el("div", { class: "proc-table-card" });
+    wrap.appendChild(el("div", { class: "proc-section-title", text: title }));
+    var list = Array.isArray(items) ? items : [];
+    if (!list.length) {
+      wrap.appendChild(empty("暂无进程数据"));
+      return wrap;
+    }
+    var cpuFirst = kind === "cpu";
+    var headers = cpuFirst
+      ? ["排名", "PID", "进程", "用户", "CPU%", "内存", "内存%"]
+      : ["排名", "PID", "进程", "用户", "内存", "内存%", "CPU%"];
+    var trs = list.map(function (p, idx) {
+      p = p || {};
+      var rank = p.rank != null ? p.rank : (idx + 1);
+      var nameCell = el("td", { class: "proc-name-cell" });
+      nameCell.appendChild(el("span", { class: "proc-name", text: p.name || "—" }));
+      var cmd = p.cmdline != null ? String(p.cmdline).trim() : "";
+      if (!cmd) {
+        var un = unavailableFor ? unavailableFor(p.pid) : [];
+        cmd = un.indexOf("cmdline") >= 0 ? "无权限读取" : "—";
+      }
+      nameCell.appendChild(el("div", { class: "proc-cmd", text: cmd }));
+      var cells = [
+        el("td", { class: "num", text: String(rank) }),
+        el("td", { class: "mono", text: p.pid != null ? String(p.pid) : "—" }),
+        nameCell,
+        el("td", { text: p.user || "—" })
+      ];
+      if (cpuFirst) {
+        cells.push(el("td", { class: "num", text: fmtPct(p.cpuPct) }));
+        cells.push(el("td", { class: "num", text: fmtBytes(p.rssBytes) }));
+        cells.push(el("td", { class: "num", text: fmtPct(p.memPct) }));
+      } else {
+        cells.push(el("td", { class: "num", text: fmtBytes(p.rssBytes) }));
+        cells.push(el("td", { class: "num", text: fmtPct(p.memPct) }));
+        cells.push(el("td", { class: "num", text: fmtPct(p.cpuPct) }));
+      }
+      return el("tr", null, cells);
+    });
+    wrap.appendChild(panel(table(headers, trs)));
+    return wrap;
+  }
+
+  function renderProcessAnalysis(snap) {
+    var box = document.getElementById("machine-processes");
+    if (!box) return;
+    var s = snap || {};
+    box.hidden = false;
+    box.textContent = "";
+    var sampleMs = s.sampleMs != null && s.sampleMs !== "" && isFinite(Number(s.sampleMs))
+      ? (Number(s.sampleMs) / 1000).toFixed(1)
+      : "—";
+    var total = s.totalProcesses != null ? s.totalProcesses : "—";
+    var skipped = s.skipped != null ? s.skipped : "—";
+    var sampledAt = s.sampledAt ? fmtTime(s.sampledAt) : "—";
+    box.appendChild(el("div", {
+      class: "proc-status",
+      text: "采样 " + sampleMs + " s · 进程 " + total + " · 跳过 " + skipped + " · 采集于 " + sampledAt
+    }));
+    var topWarnings = Array.isArray(s.warnings) ? s.warnings.filter(Boolean) : [];
+    if (topWarnings.length) box.appendChild(procWarnBlock(topWarnings, "警告"));
+
+    var cpuDetail = s.topCpuDetail || null;
+    var memDetail = s.topMemDetail || null;
+    var detailByPid = {};
+    [cpuDetail, memDetail].forEach(function (d) {
+      if (d && d.pid != null) detailByPid[String(d.pid)] = d;
+    });
+    function unavailableFor(pid) {
+      if (pid == null) return [];
+      var d = detailByPid[String(pid)];
+      return d && Array.isArray(d.unavailable) ? d.unavailable : [];
+    }
+
+    var tables = el("div", { class: "proc-tables" });
+    tables.appendChild(procTopTable("CPU TOP10", s.topCpu, "cpu", unavailableFor));
+    tables.appendChild(procTopTable("内存 TOP10", s.topMem, "mem", unavailableFor));
+    box.appendChild(tables);
+
+    var cards = [];
+    if (cpuDetail && memDetail && cpuDetail.pid != null && cpuDetail.pid === memDetail.pid) {
+      cards.push({ title: "CPU / 内存最高进程", detail: procMergeDetails(cpuDetail, memDetail) });
+    } else {
+      if (cpuDetail) cards.push({ title: "CPU 最高进程", detail: cpuDetail });
+      if (memDetail) cards.push({ title: "内存最高进程", detail: memDetail });
+    }
+    if (cards.length) {
+      var grid = el("div", { class: "proc-detail-cards" });
+      cards.forEach(function (c) {
+        grid.appendChild(procDetailCard(c.title, c.detail));
+      });
+      box.appendChild(grid);
+    }
+  }
+
+  function resetProcessAnalysis() {
+    procScanSeq += 1;
+    procScanMachine = null;
+    procScanBusy = false;
+    procScanResult = null;
+    procScanCaps = null;
+    var box = document.getElementById("machine-processes");
+    if (box) {
+      box.textContent = "";
+      box.hidden = true;
+    }
+    var note = document.getElementById("machine-processes-note");
+    if (note) note.textContent = "";
+    var btn = document.getElementById("machine-processes-btn");
+    if (btn) {
+      btn.textContent = "解析进程";
+      btn.disabled = true;
+      btn.title = "";
+      btn.hidden = true;
+    }
+  }
+
+  function syncProcessControls() {
+    var btn = document.getElementById("machine-processes-btn");
+    var box = document.getElementById("machine-processes");
+    var note = document.getElementById("machine-processes-note");
+    if (!btn) return;
+    if (me.procScan === false) {
+      btn.hidden = true;
+      btn.disabled = true;
+      btn.title = "";
+      if (box) {
+        box.textContent = "";
+        box.hidden = true;
+      }
+      if (note) note.textContent = "";
+      return;
+    }
+    btn.hidden = false;
+    if (procScanCaps == null) {
+      btn.disabled = true;
+      btn.title = "";
+      return;
+    }
+    if (procScanCaps.indexOf("procscan") < 0) {
+      btn.disabled = true;
+      btn.title = "节点不支持进程解析（需升级 agent）";
+      return;
+    }
+    if (procScanBusy) {
+      btn.disabled = true;
+      btn.title = "";
+      return;
+    }
+    btn.disabled = false;
+    btn.title = "";
+  }
+
+  function updateProcessButton(m) {
+    procScanCaps = (m && m.capabilities) || [];
+    syncProcessControls();
+  }
+
+  function startProcessAnalysis() {
+    var btn = document.getElementById("machine-processes-btn");
+    var box = document.getElementById("machine-processes");
+    var note = document.getElementById("machine-processes-note");
+    if (!btn || btn.disabled || procScanBusy || !machineId) return;
+    if (me.procScan === false) return;
+    if (procScanCaps == null || procScanCaps.indexOf("procscan") < 0) return;
+    var id = machineId;
+    procScanSeq += 1;
+    var seq = procScanSeq;
+    procScanMachine = id;
+    procScanBusy = true;
+    procScanResult = null;
+    if (note) note.textContent = "";
+    if (box) {
+      box.hidden = false;
+      box.textContent = "";
+      box.appendChild(el("div", { class: "proc-status", text: "正在解析进程，请稍候…" }));
+    }
+    btn.textContent = "解析中…";
+    syncProcessControls();
+    getJSON("/console/api/machines/" + encodeURIComponent(id) + "/processes")
+      .then(function (snap) {
+        if (procScanMachine !== id || procScanSeq !== seq) return;
+        procScanBusy = false;
+        procScanResult = snap || {};
+        renderProcessAnalysis(procScanResult);
+        btn.textContent = "重新解析";
+        syncProcessControls();
+      })
+      .catch(function (err) {
+        if (procScanMachine !== id || procScanSeq !== seq) return;
+        procScanBusy = false;
+        if (box) {
+          box.hidden = false;
+          box.textContent = "";
+          box.appendChild(errorBox(err && err.message ? err.message : "进程解析失败"));
+        }
+        btn.textContent = "重新解析";
+        syncProcessControls();
       });
   }
 
@@ -4886,6 +5711,7 @@
     var logout = document.getElementById("settings-logout");
     if (logout) logout.addEventListener("click", function () {
       closeSettings();
+      stopIdleWatch();
       getJSON("/console/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
         .then(function () { location.href = "/console"; }).catch(function () { location.href = "/console"; });
     });

@@ -49,9 +49,12 @@ func enrollTestMachine(t *testing.T, st *store.Store, id string) {
 
 func doConsoleUpload(t *testing.T, h http.Handler, path string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	_, cookie := cachedLoginCookie(t, h, "boss", "secret")
 	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/octet-stream")
-	r.SetBasicAuth("boss", "secret")
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w

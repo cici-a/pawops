@@ -10,7 +10,7 @@ import (
 func TestAgentCapabilitiesDerivedFromHandlers(t *testing.T) {
 	caps := agentCapabilities(handlers(nil, ""))
 
-	for _, want := range []string{"fs", "exec", "script", "file", "fe", "process"} {
+	for _, want := range []string{"fs", "exec", "script", "file", "fe", "process", "diskusage", "procscan"} {
 		found := false
 		for _, c := range caps {
 			if c == want {
@@ -66,6 +66,36 @@ func TestFeatureOffDropsProcessHandlerAndCapability(t *testing.T) {
 	for _, c := range caps {
 		if c == "process" {
 			t.Errorf("process 关了不该还上报能力，实际 %v", caps)
+		}
+	}
+}
+
+func TestFeatureOffDropsDiskUsageHandlerAndCapability(t *testing.T) {
+	h := handlers(map[string]bool{"diskusage": false}, "")
+	for kind := range h {
+		if strings.HasPrefix(kind, "diskusage.") {
+			t.Errorf("diskusage 关了不该还有 handler %s", kind)
+		}
+	}
+	caps := agentCapabilities(h)
+	for _, c := range caps {
+		if c == "diskusage" {
+			t.Errorf("diskusage 关了不该还上报能力，实际 %v", caps)
+		}
+	}
+}
+
+func TestFeatureOffDropsProcScanHandlerAndCapability(t *testing.T) {
+	h := handlers(map[string]bool{"procscan": false}, "")
+	for kind := range h {
+		if strings.HasPrefix(kind, "procscan.") {
+			t.Errorf("procscan 关了不该还有 handler %s", kind)
+		}
+	}
+	caps := agentCapabilities(h)
+	for _, c := range caps {
+		if c == "procscan" {
+			t.Errorf("procscan 关了不该还上报能力，实际 %v", caps)
 		}
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"paw/internal/agent/containerop"
 	"paw/internal/agent/cronop"
 	"paw/internal/agent/diskop"
+	"paw/internal/agent/diskusage"
 	"paw/internal/agent/execop"
 	"paw/internal/agent/feop"
 	"paw/internal/agent/fileop"
@@ -27,6 +28,7 @@ import (
 	agentmetrics "paw/internal/agent/metrics"
 	"paw/internal/agent/poll"
 	"paw/internal/agent/processop"
+	"paw/internal/agent/procscan"
 	"paw/internal/agent/rerunop"
 	"paw/internal/agent/scriptop"
 	"paw/internal/module"
@@ -128,6 +130,7 @@ func agentCapabilities(h map[string]poll.Handler) []string {
 // 白名单由 agent 在每次执行时传进来，这里不缓存——心跳更新白名单后，下一次
 // 任务就该按新规则判定。
 func handlers(features map[string]bool, statePath string) map[string]poll.Handler {
+	du := diskusage.NewManager()
 	all := map[string]poll.Handler{
 		"fs.stat":  bind((*fsop.Ops).Stat),
 		"fs.list":  bind((*fsop.Ops).List),
@@ -140,6 +143,28 @@ func handlers(features map[string]bool, statePath string) map[string]poll.Handle
 		// 挂载表本身，比任何一条 paths.read 都粗不了多少。
 		"fs.df": func(ctx context.Context, _ module.Whitelist, _ json.RawMessage) (any, error) {
 			return diskop.Df(ctx)
+		},
+
+		// 控制台主机详情页手动触发的磁盘容量分析。异步执行，结果只留内存。
+		"diskusage.scan.start": func(_ context.Context, _ module.Whitelist, raw json.RawMessage) (any, error) {
+			var in proto.DiskUsageStartIn
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, fmt.Errorf("任务载荷不是合法 JSON: %w", err)
+			}
+			return du.Start(in.MountPoint)
+		},
+		"diskusage.scan.status": func(_ context.Context, _ module.Whitelist, raw json.RawMessage) (any, error) {
+			var in proto.DiskUsageStatusIn
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, fmt.Errorf("任务载荷不是合法 JSON: %w", err)
+			}
+			return du.Status(in.JobID), nil
+		},
+
+		// 进程解析采集：读取 /proc 做 1 秒 CPU 采样，返回 TOP 列表与详情。
+		// 能力名由前缀自动归为 procscan。
+		"procscan.snapshot": func(ctx context.Context, _ module.Whitelist, _ json.RawMessage) (any, error) {
+			return procscan.Snapshot(ctx)
 		},
 
 		"exec.run": bindExec((*execop.Ops).Run),

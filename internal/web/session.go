@@ -58,9 +58,8 @@ func verifyAdminPassword(ctx context.Context, st *store.Store, adminUser, cfgSHA
 }
 
 func (c *Console) authenticate(r *http.Request) (identity, bool) {
-	// 会话优先：浏览器里可能残留旧的 Basic 凭据缓存，只要会话有效就以会话为准。
 	if cookie, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
-		userID, ok, err := c.st.SessionByHash(r.Context(), cookie.Value)
+		userID, ok, err := c.st.SessionByHash(r.Context(), cookie.Value, isUserActivity(r))
 		if err == nil && ok {
 			if userID == rbac.AdminUserID || userID == c.user {
 				return identity{UserID: c.user, IsAdmin: true, Perms: rbac.AllPerms()}, true
@@ -76,13 +75,23 @@ func (c *Console) authenticate(r *http.Request) (identity, bool) {
 			}
 		}
 	}
-	if u, pass, ok := r.BasicAuth(); ok {
-		if subtle.ConstantTimeCompare([]byte(u), []byte(c.user)) == 1 &&
-			verifyAdminPassword(r.Context(), c.st, c.user, c.sha256, pass) {
-			return identity{UserID: c.user, IsAdmin: true, Perms: rbac.AllPerms()}, true
-		}
-	}
 	return identity{}, false
+}
+
+// isUserActivity 判断本次请求是否应刷新会话活跃时间：显式活动头或页面访问算活动，
+// 普通 API 轮询不算。
+func isUserActivity(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.Header.Get("X-Paw-Activity") == "1" {
+		return true
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/console")
+	if path == "/api" || strings.HasPrefix(path, "/api/") {
+		return false
+	}
+	return true
 }
 
 func (c *Console) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +198,9 @@ func (c *Console) handleMe(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"userId": id.UserID, "isAdmin": id.IsAdmin, "perms": id.Perms, "mustChangePassword": id.MustChange,
 		"name": "", "roles": []string{}, "disabled": false,
+		"diskUsage":          c.featureOn("diskusage"),
+		"procScan":           c.featureOn("procscan"),
+		"sessionIdleSeconds": int(store.SessionIdleTimeout / time.Second),
 	}
 	if id.IsAdmin {
 		resp["name"] = "内置管理员"

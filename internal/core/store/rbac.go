@@ -547,21 +547,26 @@ func (s *Store) CreateSession(ctx context.Context, userID string, ttl time.Durat
 	return plain, exp, nil
 }
 
-// SessionByHash 校验会话，返回用户 ID。过期或吊销返回 false。
-func (s *Store) SessionByHash(ctx context.Context, plain string) (string, bool, error) {
+// SessionIdleTimeout 是登录会话的无操作超时时间；超时后会话被吊销。
+const SessionIdleTimeout = 4 * time.Hour
+
+// SessionByHash 校验会话，返回用户 ID。过期、吊销或空闲超时返回 false；
+// touch 为 true 时刷新 last_seen_at。
+func (s *Store) SessionByHash(ctx context.Context, plain string, touch bool) (string, bool, error) {
 	if strings.TrimSpace(plain) == "" {
 		return "", false, nil
 	}
 	sum := sha256.Sum256([]byte(plain))
 	hash := hex.EncodeToString(sum[:])
 	var (
-		userID    string
-		expiresAt string
-		revokedAt sql.NullString
+		userID     string
+		expiresAt  string
+		lastSeenAt string
+		revokedAt  sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?`, hash).
-		Scan(&userID, &expiresAt, &revokedAt)
+		`SELECT user_id, expires_at, last_seen_at, revoked_at FROM sessions WHERE token_hash = ?`, hash).
+		Scan(&userID, &expiresAt, &lastSeenAt, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -571,11 +576,21 @@ func (s *Store) SessionByHash(ctx context.Context, plain string) (string, bool, 
 	if revokedAt.Valid && revokedAt.String != "" {
 		return "", false, nil
 	}
+	now := time.Now().UTC()
 	exp, err := time.Parse(time.RFC3339, expiresAt)
-	if err != nil || time.Now().After(exp) {
+	if err != nil || now.After(exp) {
 		return "", false, nil
 	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`, nowUTC(), hash)
+	if lastSeenAt != "" {
+		if lastSeen, perr := time.Parse(time.RFC3339, lastSeenAt); perr == nil && now.Sub(lastSeen) > SessionIdleTimeout {
+			_, _ = s.db.ExecContext(ctx,
+				`UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`, nowUTC(), hash)
+			return "", false, nil
+		}
+	}
+	if touch {
+		_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`, nowUTC(), hash)
+	}
 	return userID, true, nil
 }
 

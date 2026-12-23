@@ -1158,6 +1158,114 @@ button:hover {
   overflow: hidden;
 }
 
+/* 主机详情：容量分析 */
+.disk-head-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+#machine-disk-usage-mount {
+  min-width: 0;
+  max-width: 260px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+#machine-disk-usage-mount:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-alt);
+}
+
+#machine-disk-usage-mount:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#machine-disk-usage-mount[hidden] {
+  display: none;
+}
+
+#machine-disk-usage-mount:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+#machine-disk-usage-btn {
+  white-space: nowrap;
+}
+
+#machine-disk-usage-btn[hidden] {
+  display: none;
+}
+
+#machine-disk-usage-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+#machine-disk-usage {
+  margin-top: 12px;
+  padding: 14px 16px;
+  overflow: hidden;
+}
+
+#machine-disk-usage[hidden] {
+  display: none;
+}
+
+#machine-disk-usage .disk-usage-status {
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+#machine-disk-usage .disk-usage-warn {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-size: 13px;
+}
+
+#machine-disk-usage .error-note {
+  border-radius: var(--radius-sm);
+}
+
+#machine-disk-usage .container-tabs {
+  margin-bottom: 10px;
+}
+
+#machine-disk-usage .table-wrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+@media (max-width: 720px) {
+  #machine-disk-usage {
+    padding: 12px;
+  }
+  .disk-head-tools {
+    justify-content: flex-start;
+  }
+  #machine-disk-usage-mount {
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
 /* 主机详情：系统信息 + 资源曲线 + 磁盘 */
 #machine-info td:first-child {
   width: 190px;
@@ -1515,3 +1623,171 @@ tr.container-host-selected td { background: var(--accent-soft); }
 #fe-batch-result, #fe-batch-errors, #be-batch-result, #be-batch-errors { white-space: pre-wrap; font-family: var(--mono); }
 #fe-batch-errors, #be-batch-errors { color: var(--warn-ink); }
 .batch-warn { color: var(--warn-ink); }
+
+/* 主机详情：进程解析 */
+.proc-head-tools {
+  justify-content: flex-end;
+}
+
+#machine-processes-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#machine-processes-btn[hidden] {
+  display: none;
+}
+
+#machine-processes-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+#machine-processes {
+  margin-top: 12px;
+  padding: 14px 16px;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+#machine-processes[hidden] {
+  display: none;
+}
+
+.proc-status {
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.proc-warn {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #efd7a8;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-size: 13px;
+}
+
+.proc-warn-title {
+  margin-bottom: 4px;
+  font-weight: 650;
+}
+
+.proc-warn-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.proc-warn-list li + li { margin-top: 2px; }
+
+.proc-tables {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.proc-table-card { min-width: 0; }
+
+.proc-section-title {
+  margin-bottom: 8px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.proc-table-card .table-wrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.proc-table-card th,
+.proc-table-card td {
+  padding: 6px 8px;
+  vertical-align: top;
+}
+
+.proc-table-card th { white-space: nowrap; }
+
+.proc-table-card td.num,
+.proc-table-card th.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.proc-name {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.proc-cmd {
+  margin-top: 2px;
+  max-width: 320px;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proc-detail-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.proc-detail-card {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-alt);
+}
+
+.proc-detail-title {
+  margin-bottom: 10px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.proc-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+.proc-field { min-width: 0; }
+.proc-field.is-wide { grid-column: 1 / -1; }
+
+.proc-field-label {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.proc-field-value {
+  display: block;
+  margin-top: 1px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.proc-field-value.is-denied { color: var(--warn-ink); }
+
+@media (max-width: 720px) {
+  #machine-processes { padding: 12px; }
+  .proc-head-tools { justify-content: flex-start; }
+  .proc-detail-cards { grid-template-columns: minmax(0, 1fr); }
+  .proc-cmd { max-width: 180px; }
+}

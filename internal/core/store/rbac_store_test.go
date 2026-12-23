@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -158,20 +160,132 @@ func TestSessionsAndAdminPassword(t *testing.T) {
 	if err != nil || !exp.After(time.Now()) {
 		t.Fatalf("CreateSession 失败: %v", err)
 	}
-	uid, ok, err := s.SessionByHash(ctx, plain)
+	uid, ok, err := s.SessionByHash(ctx, plain, true)
 	if err != nil || !ok || uid != rbac.AdminUserID {
 		t.Fatalf("SessionByHash 失败: uid=%q ok=%v err=%v", uid, ok, err)
 	}
 	if err := s.RevokeSession(ctx, plain); err != nil {
 		t.Fatalf("RevokeSession 失败: %v", err)
 	}
-	if _, ok, _ := s.SessionByHash(ctx, plain); ok {
+	if _, ok, _ := s.SessionByHash(ctx, plain, false); ok {
 		t.Fatal("吊销后的会话应无效")
 	}
+
 	if err := s.SetAdminPasswordHash(ctx, rbac.AdminUserID, "pbkdf2-sha256$x$y$z"); err != nil {
 		t.Fatalf("SetAdminPasswordHash 失败: %v", err)
 	}
 	if h, err := s.AdminPasswordHash(ctx, rbac.AdminUserID); err != nil || h == "" {
 		t.Fatalf("AdminPasswordHash 失败: %q err=%v", h, err)
 	}
+}
+
+func sessionHashForTest(plain string) string {
+	sum := sha256.Sum256([]byte(plain))
+	return hex.EncodeToString(sum[:])
+}
+
+func TestSessionIdleTimeout(t *testing.T) {
+	s := openStoreForRBAC(t)
+	if err := s.Migrate(nil); err != nil {
+		t.Fatalf("Migrate 失败: %v", err)
+	}
+	ctx := context.Background()
+
+	create := func() (string, string) {
+		plain, _, err := s.CreateSession(ctx, rbac.AdminUserID, 24*time.Hour)
+		if err != nil {
+			t.Fatalf("CreateSession 失败: %v", err)
+		}
+		return plain, sessionHashForTest(plain)
+	}
+	lastSeen := func(hash string) string {
+		var v string
+		if err := s.DB().QueryRowContext(ctx, `SELECT last_seen_at FROM sessions WHERE token_hash = ?`, hash).Scan(&v); err != nil {
+			t.Fatalf("查 last_seen_at 失败: %v", err)
+		}
+		return v
+	}
+	setLastSeen := func(hash string, ts time.Time) {
+		if _, err := s.DB().ExecContext(ctx, `UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`,
+			ts.UTC().Format(time.RFC3339), hash); err != nil {
+			t.Fatalf("回填 last_seen_at 失败: %v", err)
+		}
+	}
+	revoked := func(hash string) bool {
+		var v string
+		if err := s.DB().QueryRowContext(ctx, `SELECT COALESCE(revoked_at, '') FROM sessions WHERE token_hash = ?`, hash).Scan(&v); err != nil {
+			t.Fatalf("查 revoked_at 失败: %v", err)
+		}
+		return v != ""
+	}
+
+	t.Run("touch=false 不刷新 last_seen_at", func(t *testing.T) {
+		plain, hash := create()
+		old := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+		setLastSeen(hash, old)
+		uid, ok, err := s.SessionByHash(ctx, plain, false)
+		if err != nil || !ok || uid != rbac.AdminUserID {
+			t.Fatalf("正常会话应有效: uid=%q ok=%v err=%v", uid, ok, err)
+		}
+		if got := lastSeen(hash); got != old.Format(time.RFC3339) {
+			t.Errorf("touch=false 不应刷新 last_seen_at: got=%q want=%q", got, old.Format(time.RFC3339))
+		}
+	})
+
+	t.Run("touch=true 刷新 last_seen_at", func(t *testing.T) {
+		plain, hash := create()
+		old := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+		setLastSeen(hash, old)
+		if _, ok, err := s.SessionByHash(ctx, plain, true); err != nil || !ok {
+			t.Fatalf("正常会话应有效: ok=%v err=%v", ok, err)
+		}
+		got := lastSeen(hash)
+		if got == old.Format(time.RFC3339) {
+			t.Fatalf("touch=true 应刷新 last_seen_at，仍为 %q", got)
+		}
+		if ts, err := time.Parse(time.RFC3339, got); err != nil || !ts.After(old) {
+			t.Errorf("新的 last_seen_at 应晚于旧值: got=%q old=%v err=%v", got, old, err)
+		}
+	})
+
+	t.Run("空闲超过 4 小时吊销会话", func(t *testing.T) {
+		plain, hash := create()
+		setLastSeen(hash, time.Now().UTC().Add(-4*time.Hour-time.Minute))
+		if _, ok, err := s.SessionByHash(ctx, plain, true); err != nil || ok {
+			t.Fatalf("空闲超时应失效: ok=%v err=%v", ok, err)
+		}
+		if !revoked(hash) {
+			t.Error("空闲超时后会话应写入 revoked_at")
+		}
+		if _, ok, _ := s.SessionByHash(ctx, plain, true); ok {
+			t.Error("被吊销的会话不应恢复")
+		}
+	})
+
+	t.Run("空闲 3h59m 仍有效且不刷新", func(t *testing.T) {
+		plain, hash := create()
+		old := time.Now().UTC().Add(-3*time.Hour - 59*time.Minute)
+		setLastSeen(hash, old)
+		uid, ok, err := s.SessionByHash(ctx, plain, false)
+		if err != nil || !ok || uid != rbac.AdminUserID {
+			t.Fatalf("未超过空闲超时应有效: uid=%q ok=%v err=%v", uid, ok, err)
+		}
+		if revoked(hash) {
+			t.Error("未超时的会话不应被吊销")
+		}
+		if got := lastSeen(hash); got != old.Format(time.RFC3339) {
+			t.Errorf("touch=false 不应刷新 last_seen_at: got=%q want=%q", got, old.Format(time.RFC3339))
+		}
+	})
+
+	t.Run("expires_at 过期仍失效", func(t *testing.T) {
+		plain, hash := create()
+		if _, err := s.DB().ExecContext(ctx, `UPDATE sessions SET expires_at = ? WHERE token_hash = ?`,
+			time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), hash); err != nil {
+			t.Fatalf("回填 expires_at 失败: %v", err)
+		}
+		if _, ok, err := s.SessionByHash(ctx, plain, true); err != nil || ok {
+			t.Fatalf("过期会话应失效: ok=%v err=%v", ok, err)
+		}
+	})
 }

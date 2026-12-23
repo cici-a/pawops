@@ -44,9 +44,17 @@ func consoleRig(t *testing.T) (*Console, *store.Store, http.Handler) {
 func doConsole(t *testing.T, h http.Handler, method, path string, user, pass string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	r := httptest.NewRequest(method, path, nil)
+	var cookie *http.Cookie
 	if user != "" {
-		r.SetBasicAuth(user, pass)
+		w, c := cachedLoginCookie(t, h, user, pass)
+		if c == nil {
+			return w
+		}
+		cookie = c
+	}
+	r := httptest.NewRequest(method, path, nil)
+	if cookie != nil {
+		r.AddCookie(cookie)
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -89,12 +97,12 @@ func TestConsoleRequiresAuth(t *testing.T) {
 	}
 }
 
-func TestConsoleRejectsWrongPassword(t *testing.T) {
+func TestConsoleRequiresWrongPassword(t *testing.T) {
 	_, _, h := consoleRig(t)
 
-	w := doConsole(t, h, http.MethodGet, "/console/", "boss", "wrong")
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("口令不对应当 401，实际 %d", w.Code)
+	w, cookie := loginCookie(t, h, "boss", "wrong")
+	if w.Code != http.StatusUnauthorized || cookie != nil {
+		t.Errorf("口令不对应当 401 且不下发会话，实际 %d cookie=%v", w.Code, cookie)
 	}
 }
 
@@ -115,18 +123,50 @@ func TestConsoleRejectsTokenAsBasicAuth(t *testing.T) {
 		t.Fatalf("CreateToken 失败: %v", err)
 	}
 
-	// 用户名对、口令是 token：不能因为口令"看起来像合法 token"就放行。
-	w := doConsole(t, h, http.MethodGet, "/console/api/machines", "boss", sec.Plain)
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("token 当管理员口令应当 401，实际 %d", w.Code)
+	basicStatus := func(user, pass string) int {
+		r := httptest.NewRequest(http.MethodGet, "/console/api/machines", nil)
+		r.SetBasicAuth(user, pass)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
 	}
-	// 用户名是用户、口令是 token：同样不能进管理端。
-	w = doConsole(t, h, http.MethodGet, "/console/api/machines", "alice", sec.Plain)
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("用户 token 当 Basic 凭据应当 401，实际 %d", w.Code)
+	// 控制台已移除 Basic Auth 回退：管理员口令或 token 都不能直接换到身份。
+	if code := basicStatus("boss", "secret"); code != http.StatusUnauthorized {
+		t.Errorf("Basic 管理员凭据应当 401，实际 %d", code)
 	}
+	if code := basicStatus("boss", sec.Plain); code != http.StatusUnauthorized {
+		t.Errorf("token 当管理员口令应当 401，实际 %d", code)
+	}
+	if code := basicStatus("alice", sec.Plain); code != http.StatusUnauthorized {
+		t.Errorf("用户 token 当 Basic 凭据应当 401，实际 %d", code)
+	}
+}
+
+func TestConsoleBasicAuthFallsBackToLoginPage(t *testing.T) {
+	_, _, h := consoleRig(t)
+
+	r := httptest.NewRequest(http.MethodGet, "/console/api/auth/me", nil)
+	r.SetBasicAuth("boss", "secret")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
-		t.Errorf("用户 token 当 Basic 凭据应当 401，实际 %d", w.Code)
+		t.Fatalf("Basic Auth 访问 API 应 401，实际 %d: %s", w.Code, w.Body.String())
+	}
+
+	for _, path := range []string{"/console", "/console/"} {
+		r = httptest.NewRequest(http.MethodGet, path, nil)
+		r.SetBasicAuth("boss", "secret")
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("Basic Auth 访问页面 %s 应返回登录页 200，实际 %d", path, w.Code)
+		}
+		if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("%s 登录页 content-type 应是 text/html，实际 %q", path, ct)
+		}
+		if !strings.Contains(w.Body.String(), "PawOps 控制台登录") {
+			t.Errorf("%s 应返回登录页而不是控制台页面: %s", path, w.Body.String())
+		}
 	}
 }
 
@@ -759,10 +799,18 @@ func TestConsoleMachineDetailExcludesDiskSeries(t *testing.T) {
 func doConsoleBody(t *testing.T, h http.Handler, method, path, user, pass string, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
+	var cookie *http.Cookie
+	if user != "" {
+		w, c := cachedLoginCookie(t, h, user, pass)
+		if c == nil {
+			return w
+		}
+		cookie = c
+	}
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
-	if user != "" {
-		r.SetBasicAuth(user, pass)
+	if cookie != nil {
+		r.AddCookie(cookie)
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -843,10 +891,14 @@ func TestConsoleQueryPerms(t *testing.T) {
 // 跨站写请求（Origin 不匹配或 Sec-Fetch-Site: cross-site）与表单 Content-Type 必须被拒。
 func TestConsoleRejectsCrossSiteWrites(t *testing.T) {
 	_, _, h := consoleRig(t)
+	_, cookie := loginCookie(t, h, "boss", "secret")
+	if cookie == nil {
+		t.Fatal("管理员登录失败")
+	}
 
 	mk := func(origin, site, ct string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/console/api/approvals/apr_x/approve", nil)
-		r.SetBasicAuth("boss", "secret")
+		r.AddCookie(cookie)
 		if origin != "" {
 			r.Header.Set("Origin", origin)
 		}

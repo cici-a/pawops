@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PawOps 控制台</title>
-<link rel="stylesheet" href="/console/assets/console.css?v=20261218z14">
-<script defer src="/console/assets/console.js?v=20261218z14"></script>
+<link rel="stylesheet" href="/console/assets/console.css?v=20261218z17">
+<script defer src="/console/assets/console.js?v=20261218z17"></script>
 </head>
 <body>
 <header class="topbar">
@@ -143,9 +143,22 @@
       <div id="machine-charts" class="charts" aria-live="polite">加载中…</div>
       <div class="view-head">
         <h2 class="subhead">磁盘使用情况（df）</h2>
-        <span class="chart-latest mono" id="machine-disk-note"></span>
+        <div class="disk-head-tools">
+          <span class="chart-latest mono" id="machine-disk-note"></span>
+          <select id="machine-disk-usage-mount" aria-label="选择挂载点" disabled><option value="">选择挂载点</option></select>
+          <button type="button" class="btn-quiet" id="machine-disk-usage-btn" hidden>容量分析</button>
+        </div>
       </div>
       <div id="machine-disk" class="panel" aria-live="polite">加载中…</div>
+      <div id="machine-disk-usage" class="panel" aria-live="polite" hidden></div>
+      <div class="view-head">
+        <h2 class="subhead">进程解析</h2>
+        <div class="disk-head-tools proc-head-tools">
+          <span id="machine-processes-note" class="chart-latest mono"></span>
+          <button type="button" class="btn-quiet" id="machine-processes-btn" hidden>解析进程</button>
+        </div>
+      </div>
+      <div id="machine-processes" class="panel" aria-live="polite" hidden></div>
     </section>
     <section id="view-events" class="view" hidden aria-labelledby="h-events">
       <div class="view-head">

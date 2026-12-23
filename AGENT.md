@@ -10,7 +10,7 @@ PawOps 是一套用 Go 编写的运维 MCP 系统：
 - **`pawd`（节点 agent）**：部署在被纳管 Linux 主机上，**只出站**、不开入站端口；通过长轮询领任务、心跳上报能力/白名单版本/标签；执行前按 CP 下发白名单做二次校验。
 - **模块化**：11 个 MCP 模块、42 个工具，按模块注册，增删只改 `internal/modules/all/all.go` 等少量位置。
 - **控制台**：单页应用，原生 HTML/CSS/JS，无框架、无 CDN、无外部字体；静态资源通过 `//go:embed assets` 打进 `paw-cp`。
-- **当前规模**：573 个测试用例通过；控制台 14 个菜单视图 + 个人中心，6 个导航分组。
+- **当前规模**：632 个测试用例通过；控制台 14 个菜单视图 + 个人中心，6 个导航分组。
 
 ## 2. 目录结构
 
@@ -20,7 +20,7 @@ PawOps 是一套用 Go 编写的运维 MCP 系统：
 | `cmd/pawd/` | agent 入口：注册、心跳、长轮询、任务 handler、定时采集 |
 | `internal/module/` | 模块契约与纯函数闸门（`Gate`、`Whitelist`、`Page`、`modtest`） |
 | `internal/core/` | 共享基础设施：`store`、`config`、`auth`、`rbac`、`approval`、`audit`、`dispatch`、`transport`、`masking`、`querycmd`、`safepath`、`fleet`、`metricstore`、`dbquery`、`sqlgate`、`dbcrypto`、`ferelease`、`berelelease`、`releasebatch`、`processctl`、`agentpkg` 等 |
-| `internal/agent/` | 节点执行层：`poll`、`guard`、`fsop`、`fileop`、`execop`、`scriptop`、`rerunop`、`cronop`、`diskop`、`metrics`、`feop`、`beop`、`containerop`、`processop`、`procscript` |
+| `internal/agent/` | 节点执行层：`poll`、`guard`、`fsop`、`fileop`、`execop`、`scriptop`、`rerunop`、`cronop`、`diskop`、`diskusage`、`procscan`、`metrics`、`feop`、`beop`、`containerop`、`processop`、`procscript` |
 | `internal/modules/` | 11 个 MCP 模块与 `_template`、`all` 装配 |
 | `internal/web/` | 控制台 HTTP API、会话/权限、发布/进程/数据库/容器接口、静态资源 `assets/` |
 | `internal/proto/` | CP 与 agent 的任务载荷/结果结构 |
@@ -63,7 +63,7 @@ make packages
 
 - `paw-cp init` 只在首次创建时打印管理员用户名、管理员口令与 bootstrap token 明文，**只显示一次**；不要把 `paw-cp.json`、`paw-cp.db*`、`agent.json`、证书私钥、`packages/` 提交到仓库。
 - `serve` 未启用 TLS 时会把监听地址强制压到 `127.0.0.1`；对外部署由 nginx 终止 TLS（见 `deploy/nginx-paw.conf`），在 `paw-cp.json` 配 `public.url` / `public.cert`。
-- 控制台与 MCP 都要求认证：控制台支持登录会话（HttpOnly Cookie）并兼容管理员 Basic Auth；MCP 使用 Bearer token。
+- 控制台与 MCP 都要求认证：控制台仅使用登录会话（HttpOnly Cookie，24 小时绝对过期 + 4 小时无操作超时；仅页面访问或带 `X-Paw-Activity: 1` 的请求刷新活跃时间，后台轮询带 `0`），不再接受 Basic Auth；`/admin` 兼容管理接口保留 Basic Auth；MCP 使用 Bearer token。
 - 管理端写请求受 CSRF 防护约束：`Content-Type` 只允许 `application/json` 或 `application/octet-stream`（或为空），并拒绝跨站 `Origin` / `Sec-Fetch-Site`。
 
 ### CP 配置字段（`paw-cp.json`）
@@ -92,7 +92,7 @@ make packages
 | `container` | `container.docker.query`、`container.k8s.query` | 只读容器查询；要求主机标签与 `container` 能力，命令走固定白名单 |
 | `db` | `db.source.list`、`db.query`、`db.explain` | 只读数据库查询；数据源配置只在控制台 |
 
-**Agent handler 与能力**：`pawd` 从已注册 handler 前缀反推并上报能力（当前为 `be`、`container`、`exec`、`fe`、`file`、`fs`、`process`、`script`）；`cron` 与 `metrics` 由定时采集循环上报，不作为任务 capability。`features.<name>=false` 会同时隐藏对应 handler 与能力；`container` 关闭时主动上报空标签清理服务端旧标签。
+**Agent handler 与能力**：`pawd` 从已注册 handler 前缀反推并上报能力（当前为 `be`、`container`、`diskusage`、`exec`、`fe`、`file`、`fs`、`process`、`procscan`、`script`）；`cron` 与 `metrics` 由定时采集循环上报，不作为任务 capability。`features.<name>=false` 会同时隐藏对应 handler 与能力；`container` 关闭时主动上报空标签清理服务端旧标签。
 
 ## 5. 核心机制与不可破坏的约束
 
@@ -127,10 +127,12 @@ make packages
 - **数据库管理**：只读 DQL；MySQL 用 vitess AST + 词法 + 只读事务；PostgreSQL 用 `postgresql-parser` + 词法 + 只读事务；Oracle 用 `go-ora/v2` 纯 Go + 词法 + `SET TRANSACTION READ ONLY`（拒绝 EXPLAIN）；限制 5000 行 / 4 MiB / 30 秒 / 256 列 / SQL 64 KiB；数据源 CRUD 与测试连接仅在控制台，密码不回显。
 - **客户端部署**：仅内置管理员，不暴露 MCP；`POST /console/api/deploy/package` 现场打包 `pawd + start.sh + stop.sh`，内嵌回连地址、证书指纹与一次性注册凭据；默认 nohup + pidfile，不启用 systemd（复选框可选、默认不勾选）；`PAW_DIR` 取脚本/包所在目录；`start.sh` 注册后抹除一次性凭据。
 - **上传下载**：`file.*` 与控制台共用节点 `file.*` handler；幂等跳过、一天一次备份 `bak_<文件名>_<yyyymmdd>`、保留数来自 `agent.json` 的 `fileBackupKeep`（默认 5）；临时 `.part` 超过 24 小时清理；`pawd` 无写回 `agent.json` 通道，所以控制台修改保留数接口只读（PUT 405）。
+- **磁盘容量分析**：控制台主机详情“磁盘使用情况（df）”区块内的手动分析，不暴露 MCP；必须先在下拉框选择挂载点（默认 `选择挂载点`，不自动选中，未选时按钮禁用），选择后点击分析；节点 `diskusage.scan.start/status` 异步扫描，启动载荷 `{"mountPoint":"/..."}`，结果仅存 agent 内存（5 分钟 TTL），不落库；只扫描选中的单个本地文件系统（排除 tmpfs/伪/网络文件系统，不跨挂载点），结果 `mountPoint` 与 `filesystems` 只含选中挂载点；实际占用 `Blocks×512`、硬链接 `(dev,ino)` 去重、不跟随符号链接；目录 TOP10 按 ≥90% 单子目录下钻、纯聚合父目录/直接文件不足 10% 的父目录不展示、允许同父多个大子目录；文件 TOP10 统一排序；使用率 = 项大小 / 选中文件系统总容量 ×100%；单机单任务、90 秒超时、100 万条目/20 万目录上限，截断显式标记；CP 侧 `POST/GET /console/api/machines/{id}/disk/usage` 按 `machines.edit/query` 鉴权，POST 校验绝对路径且禁止 `..`，审计 `disk.usage.scan` 含 `mountPoint=...`；独立开关 `features.diskusage`（CP 与 agent 默认开）。
+- **进程解析**：控制台主机详情“进程解析”区块内的手动分析，不暴露 MCP、不落库；节点 `procscan.snapshot` 读取 `/proc` 做 1 秒采样，CPU% = 进程增量 / 整机总增量 × 100（0–100），内存% = RSS / MemTotal × 100；CPU/内存各 TOP10，详情取两者第一名（同 PID 合并）；不读取 `environ`，`cmdline` 4KB 截断并脱敏常见密码/token 参数；权限不足时字段留空并写入 `unavailable` 与中文 `warnings`（如 `无权限读取 PID 1234 的可执行文件（当前节点进程权限不足）`），不使整次解析失败，前端展示警告与“无权限读取”；CP `GET /console/api/machines/{id}/processes` 需 `machines.query`，节点超时 5 秒，独立开关 `features.procscan`（CP + agent 默认开，能力 `procscan`）。
 
 ## 8. 测试与已知边界
 
-- 运行全量测试：`go test ./...`（当前 573 个用例）；模块测试使用 `internal/module/modtest.RunContract`，CP 侧多用假 store/假 node 验证编排与失败路径。
+- 运行全量测试：`go test ./...`（当前 632 个用例）；模块测试使用 `internal/module/modtest.RunContract`，CP 侧多用假 store/假 node 验证编排与失败路径。
 - 前端 JS 语法可用 Node 检查：`node -e "new Function(require('fs').readFileSync('internal/web/assets/console.js','utf8')); console.log('JS OK')"`。
 - 当前明确未完成：`exec.log.*`（节点日志落盘与分页读取）、每 token/每机并发与 QPS 节流、PostgreSQL/Oracle 真机连接验证（仅 MySQL 有真机验证）、部分 P9 交互（审批一次一张 + TTL 倒计时、脚本按主机分组与 cron 登记入口、Token 签发表单与可达矩阵、深色模式）。
 - 已知设计边界：数据库写操作不开放；容器只读；进程管理与批量发布不暴露 MCP；批量发布不做批量回退；`exec.run` 超时杀进程组/输出截断在功能清单中标为未构造用例。

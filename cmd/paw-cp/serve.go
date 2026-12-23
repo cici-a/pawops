@@ -283,7 +283,7 @@ func build(ctx context.Context, cfg *config.Config, adminResetHash string) (http
 		cleanup()
 		return nil, nil, err
 	}
-
+	console.SetFeatures(cfg.Features)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", authed(mcpHandler))
 	mux.Handle("/admin/", admin.Handler())

@@ -103,6 +103,13 @@ func releaseZip(t *testing.T) []byte {
 
 func doBatchUpload(t *testing.T, h http.Handler, path string, items any, fileName string, data []byte, basicUser, basicPass string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
+	if cookie == nil && basicUser != "" {
+		w, c := cachedLoginCookie(t, h, basicUser, basicPass)
+		if c == nil {
+			return w
+		}
+		cookie = c
+	}
 	raw, err := json.Marshal(items)
 	if err != nil {
 		t.Fatal(err)
@@ -112,9 +119,6 @@ func doBatchUpload(t *testing.T, h http.Handler, path string, items any, fileNam
 	q.Set("zipName", fileName)
 	r := httptest.NewRequest(http.MethodPost, path+"?"+q.Encode(), bytes.NewReader(data))
 	r.Header.Set("Content-Type", "application/octet-stream")
-	if basicUser != "" {
-		r.SetBasicAuth(basicUser, basicPass)
-	}
 	if cookie != nil {
 		r.AddCookie(cookie)
 	}

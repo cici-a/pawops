@@ -148,8 +148,11 @@ func feZipBytes(t *testing.T, files map[string]string) []byte {
 
 func doFeBody(t *testing.T, h http.Handler, method, path string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	_, cookie := cachedLoginCookie(t, h, "boss", "secret")
 	r := httptest.NewRequest(method, path, bytes.NewReader(body))
-	r.SetBasicAuth("boss", "secret")
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w

@@ -3,19 +3,33 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	"time"
 
 	"paw/internal/core/auth"
 	"paw/internal/core/passhash"
 	"paw/internal/core/rbac"
+	"paw/internal/core/store"
 )
 
 func doJSONReq(t *testing.T, h http.Handler, method, path string, body any, basicUser, basicPass string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
+	if cookie == nil && basicUser != "" {
+		w, c := cachedLoginCookie(t, h, basicUser, basicPass)
+
+		if c == nil {
+			return w
+		}
+		cookie = c
+	}
 	var buf bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
@@ -25,9 +39,6 @@ func doJSONReq(t *testing.T, h http.Handler, method, path string, body any, basi
 	r := httptest.NewRequest(method, path, &buf)
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
-	}
-	if basicUser != "" {
-		r.SetBasicAuth(basicUser, basicPass)
 	}
 	if cookie != nil {
 		r.AddCookie(cookie)
@@ -46,6 +57,28 @@ func loginCookie(t *testing.T, h http.Handler, user, pass string) (*httptest.Res
 		if ck.Name == sessionCookieName {
 			c = ck
 		}
+	}
+	return w, c
+}
+
+type loginCacheKey struct {
+	t    *testing.T
+	user string
+	pass string
+}
+
+var loginCookieCache sync.Map
+
+// cachedLoginCookie 供测试辅助函数在同一个测试内复用管理员会话，避免每次请求都做一次 PBKDF2 登录。
+func cachedLoginCookie(t *testing.T, h http.Handler, user, pass string) (*httptest.ResponseRecorder, *http.Cookie) {
+	t.Helper()
+	key := loginCacheKey{t: t, user: user, pass: pass}
+	if v, ok := loginCookieCache.Load(key); ok {
+		return nil, v.(*http.Cookie)
+	}
+	w, c := loginCookie(t, h, user, pass)
+	if c != nil {
+		loginCookieCache.Store(key, c)
 	}
 	return w, c
 }
@@ -254,8 +287,13 @@ func TestMultiRoleUnionAndDisabledRole(t *testing.T) {
 }
 
 func TestAdminMeOmitsZeroLastLogin(t *testing.T) {
-	_, _, h := consoleRig(t)
-	w := doConsole(t, h, http.MethodGet, "/console/api/auth/me", "boss", "secret")
+	_, st, h := consoleRig(t)
+	plain, _, err := st.CreateSession(context.Background(), rbac.AdminUserID, time.Hour)
+	if err != nil {
+		t.Fatalf("CreateSession 失败: %v", err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: plain}
+	w := doJSONReq(t, h, http.MethodGet, "/console/api/auth/me", nil, "", "", cookie)
 	if w.Code != http.StatusOK {
 		t.Fatalf("auth/me 应 200，实际 %d: %s", w.Code, w.Body.String())
 	}
@@ -293,6 +331,131 @@ func TestAdminMeIncludesProfileTimes(t *testing.T) {
 	}
 	if s, _ := resp["lastLoginAt"].(string); s == "" || strings.HasPrefix(s, "0001-01-01") {
 		t.Errorf("管理员 auth/me 应返回真实 lastLoginAt: %s", w.Body.String())
+	}
+}
+
+func sessionTokenHash(plain string) string {
+	sum := sha256.Sum256([]byte(plain))
+	return hex.EncodeToString(sum[:])
+}
+
+func sessionLastSeenAt(t *testing.T, st *store.Store, cookie *http.Cookie) string {
+	t.Helper()
+	var v string
+	if err := st.DB().QueryRowContext(context.Background(),
+		`SELECT last_seen_at FROM sessions WHERE token_hash = ?`, sessionTokenHash(cookie.Value)).Scan(&v); err != nil {
+		t.Fatalf("查会话 last_seen_at 失败: %v", err)
+	}
+	return v
+}
+
+func setSessionLastSeenAt(t *testing.T, st *store.Store, cookie *http.Cookie, ts time.Time) {
+	t.Helper()
+	if _, err := st.DB().ExecContext(context.Background(),
+		`UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`,
+		ts.UTC().Format(time.RFC3339), sessionTokenHash(cookie.Value)); err != nil {
+		t.Fatalf("回填 last_seen_at 失败: %v", err)
+	}
+}
+
+func doCookieReq(t *testing.T, h http.Handler, method, path string, cookie *http.Cookie, activity bool) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, path, nil)
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	if activity {
+		r.Header.Set("X-Paw-Activity", "1")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestSessionActivityTouch(t *testing.T) {
+	_, st, h := consoleRig(t)
+	w, cookie := loginCookie(t, h, "boss", "secret")
+	if w.Code != http.StatusOK || cookie == nil {
+		t.Fatalf("管理员登录失败: %d %s", w.Code, w.Body.String())
+	}
+	old := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	oldStr := old.Format(time.RFC3339)
+
+	// 普通 API 轮询不带活动头：不刷新 last_seen_at。
+	setSessionLastSeenAt(t, st, cookie, old)
+	if w := doCookieReq(t, h, http.MethodGet, "/console/api/auth/me", cookie, false); w.Code != http.StatusOK {
+		t.Fatalf("auth/me 应 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+	if got := sessionLastSeenAt(t, st, cookie); got != oldStr {
+		t.Errorf("无活动头的 API 请求不应刷新 last_seen_at: got=%q want=%q", got, oldStr)
+	}
+
+	// 带 X-Paw-Activity: 1 刷新。
+	if w := doCookieReq(t, h, http.MethodGet, "/console/api/auth/me", cookie, true); w.Code != http.StatusOK {
+		t.Fatalf("带活动头的 auth/me 应 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+	if got := sessionLastSeenAt(t, st, cookie); got == oldStr {
+		t.Errorf("带 X-Paw-Activity 的请求应刷新 last_seen_at，仍为 %q", got)
+	}
+
+	// 页面 GET 本身算活动。
+	setSessionLastSeenAt(t, st, cookie, old)
+	if w := doCookieReq(t, h, http.MethodGet, "/console/", cookie, false); w.Code != http.StatusOK {
+		t.Fatalf("页面 GET 应 200，实际 %d", w.Code)
+	}
+	if got := sessionLastSeenAt(t, st, cookie); got == oldStr {
+		t.Errorf("页面 GET 应刷新 last_seen_at，仍为 %q", got)
+	}
+}
+
+func TestSessionIdleTimeoutWeb(t *testing.T) {
+	_, st, h := consoleRig(t)
+
+	// 空闲超过 4 小时：即使带活动头也先判空闲失败，返回 401 并吊销。
+	_, cookie := loginCookie(t, h, "boss", "secret")
+	if cookie == nil {
+		t.Fatal("管理员登录失败")
+	}
+	setSessionLastSeenAt(t, st, cookie, time.Now().UTC().Add(-4*time.Hour-time.Minute))
+	if w := doCookieReq(t, h, http.MethodGet, "/console/api/auth/me", cookie, true); w.Code != http.StatusUnauthorized {
+		t.Fatalf("空闲超时后即使带 X-Paw-Activity 也应 401，实际 %d: %s", w.Code, w.Body.String())
+	}
+	var revokedAt string
+	if err := st.DB().QueryRowContext(context.Background(),
+		`SELECT COALESCE(revoked_at, '') FROM sessions WHERE token_hash = ?`, sessionTokenHash(cookie.Value)).Scan(&revokedAt); err != nil {
+		t.Fatalf("查 revoked_at 失败: %v", err)
+	}
+	if revokedAt == "" {
+		t.Error("空闲超时的会话应被吊销")
+	}
+
+	// 3h59m 未超时：无活动头仍有效。
+	_, cookie2 := loginCookie(t, h, "boss", "secret")
+	if cookie2 == nil {
+		t.Fatal("管理员第二次登录失败")
+	}
+	setSessionLastSeenAt(t, st, cookie2, time.Now().UTC().Add(-3*time.Hour-59*time.Minute))
+	if w := doCookieReq(t, h, http.MethodGet, "/console/api/auth/me", cookie2, false); w.Code != http.StatusOK {
+		t.Fatalf("3h59m 未超时应仍有效，实际 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminMeIncludesSessionIdleSeconds(t *testing.T) {
+	_, _, h := consoleRig(t)
+	w, cookie := loginCookie(t, h, "boss", "secret")
+	if w.Code != http.StatusOK || cookie == nil {
+		t.Fatalf("管理员登录失败: %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONReq(t, h, http.MethodGet, "/console/api/auth/me", nil, "", "", cookie)
+	if w.Code != http.StatusOK {
+		t.Fatalf("auth/me 应 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析 auth/me 失败: %v", err)
+	}
+	if got, _ := resp["sessionIdleSeconds"].(float64); int(got) != 14400 {
+		t.Errorf("sessionIdleSeconds 应为 14400: %s", w.Body.String())
 	}
 }
 

@@ -1,7 +1,7 @@
 // /console 是运维控制台：审批、机队、事件、脚本、前端上线、上传下载、口令七个视图，
 // 外加审批单的批准/拒绝、脚本重跑、文件上传下载/回退、前端包上线/回退这几个动作。
 //
-// 认证与 /deploy、管理端接口共用同一套 Basic Auth：这里能批危险操作，
+// 认证走控制台登录会话（Cookie）；/deploy 与管理端接口仍走 Basic Auth：这里能批危险操作，
 // 能看见全部 token 前缀与用户，绝不能接受用户 token 当凭据。数据读写
 // 全部走已有包，控制台本身不新增权限路径。
 package web
@@ -46,6 +46,7 @@ type Console struct {
 	fleetCache *fleet.DiskCache
 	db         *dbquery.Service
 	deploy     *Deploy
+	features   map[string]bool
 }
 
 func NewConsole(st *store.Store, adminUser, adminSHA256 string, node Node, dbSvc *dbquery.Service, deploy *Deploy) (*Console, error) {
@@ -78,11 +79,6 @@ func (c *Console) Handler() http.Handler {
 				return
 			}
 			if _, ok := c.authenticate(r); !ok {
-				if _, _, hasBasic := r.BasicAuth(); hasBasic {
-					w.Header().Set("WWW-Authenticate", `Basic realm="paw"`)
-					http.Error(w, "需要管理端认证", http.StatusUnauthorized)
-					return
-				}
 				body, err := consoleAssets.ReadFile("assets/login.html")
 				if err != nil {
 					http.Error(w, "登录页缺失", http.StatusInternalServerError)
@@ -174,8 +170,16 @@ func (c *Console) Handler() http.Handler {
 			c.handleDBExplain(w, r)
 		case strings.HasPrefix(path, "/api/machines/"):
 			rest := strings.TrimPrefix(path, "/api/machines/")
+			if id, ok := strings.CutSuffix(rest, "/processes"); ok && id != "" && !strings.Contains(id, "/") {
+				c.handleMachineProcScan(w, r, id)
+				return
+			}
 			if id, ok := strings.CutSuffix(rest, "/disk"); ok && id != "" && !strings.Contains(id, "/") {
 				c.handleMachineDisk(w, r, id)
+				return
+			}
+			if id, ok := strings.CutSuffix(rest, "/disk/usage"); ok && id != "" && !strings.Contains(id, "/") {
+				c.handleMachineDiskUsage(w, r, id)
 				return
 			}
 			if id, ok := strings.CutSuffix(rest, "/query-perms"); ok && id != "" && !strings.Contains(id, "/") {
