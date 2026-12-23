@@ -44,9 +44,9 @@ func (f *fleetNode) Run(ctx context.Context, machineID, kind string, payload []b
 	return diskResult{Rows: f.rows[machineID]}, nil
 }
 
-func getFleetSummary(t *testing.T, h http.Handler) fleetSummary {
+func getFleetSummaryURL(t *testing.T, h http.Handler, url string) fleetSummary {
 	t.Helper()
-	w := doConsole(t, h, http.MethodGet, "/console/api/fleet/summary", "boss", "secret")
+	w := doConsole(t, h, http.MethodGet, url, "boss", "secret")
 	if w.Code != http.StatusOK {
 		t.Fatalf("机队汇总应当 200，实际 %d: %s", w.Code, w.Body.String())
 	}
@@ -55,6 +55,11 @@ func getFleetSummary(t *testing.T, h http.Handler) fleetSummary {
 		t.Fatalf("响应不是机队汇总: %v (%s)", err, w.Body.String())
 	}
 	return s
+}
+
+func getFleetSummary(t *testing.T, h http.Handler) fleetSummary {
+	t.Helper()
+	return getFleetSummaryURL(t, h, "/console/api/fleet/summary")
 }
 
 func TestConsoleFleetSummaryRanking(t *testing.T) {
@@ -169,5 +174,47 @@ func TestConsoleFleetSummaryDiskNodeFailure(t *testing.T) {
 	}
 	if s.Disk[1].MachineID != "host-a" || s.Disk[1].Value != nil || s.Disk[1].Rank != 0 {
 		t.Errorf("节点取不到 df 的机器不应当用 metrics 兜底: %+v", s.Disk[1])
+	}
+}
+
+func TestConsoleFleetSummaryDiskExcludeSystem(t *testing.T) {
+	c, _, h := consoleRig(t)
+	seedFleetMachineWithIP(t, c, "host-a", "10.0.0.1")
+	seedFleetMachineWithIP(t, c, "host-b", "10.0.0.2")
+	c.node = &fleetNode{rows: map[string][]diskRow{
+		"host-a": {
+			{MountPoint: "/boot", Type: "ext4", UsePct: 70},
+			{MountPoint: "/", Type: "xfs", UsePct: 49},
+			{MountPoint: "/var/log", Type: "xfs", UsePct: 80},
+			{MountPoint: "/data", Type: "xfs", UsePct: 4},
+		},
+		"host-b": {{MountPoint: "/", Type: "xfs", UsePct: 60}},
+	}}
+
+	s := getFleetSummary(t, h)
+	if len(s.Disk) != 2 || s.Disk[0].MachineID != "host-a" || s.Disk[0].Value == nil ||
+		*s.Disk[0].Value != 80 || s.Disk[0].Dim != "/var/log" {
+		t.Fatalf("默认模式应取全部挂载点最高值 /var/log=80: %+v", s.Disk)
+	}
+	if s.Disk[1].MachineID != "host-b" || s.Disk[1].Value == nil || *s.Disk[1].Value != 60 {
+		t.Fatalf("默认模式 host-b 应取 /=60: %+v", s.Disk[1])
+	}
+
+	s = getFleetSummaryURL(t, h, "/console/api/fleet/summary?diskExcludeSystem=1")
+	if len(s.Disk) != 2 || s.Disk[0].MachineID != "host-a" || s.Disk[0].Value == nil ||
+		*s.Disk[0].Value != 4 || s.Disk[0].Dim != "/data" {
+		t.Fatalf("排除系统挂载后 host-a 应取 /data=4: %+v", s.Disk)
+	}
+	if s.Disk[1].MachineID != "host-b" || s.Disk[1].Value != nil || s.Disk[1].Rank != 0 {
+		t.Fatalf("排除系统挂载后 host-b 应当无值且不占名次: %+v", s.Disk[1])
+	}
+
+	s = getFleetSummaryURL(t, h, "/console/api/fleet/summary?diskExcludeSystem=true")
+	if len(s.Disk) != 2 || s.Disk[0].Dim != "/data" {
+		t.Fatalf("diskExcludeSystem=true 应同样生效: %+v", s.Disk)
+	}
+	s = getFleetSummaryURL(t, h, "/console/api/fleet/summary?diskExcludeSystem=0")
+	if len(s.Disk) != 2 || s.Disk[0].Dim != "/var/log" {
+		t.Fatalf("diskExcludeSystem=0 应保持默认行为: %+v", s.Disk)
 	}
 }

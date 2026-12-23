@@ -1791,3 +1791,19 @@ tr.container-host-selected td { background: var(--accent-soft); }
   .proc-detail-cards { grid-template-columns: minmax(0, 1fr); }
   .proc-cmd { max-width: 180px; }
 }
+
+/* 机队磁盘排名：系统挂载过滤按钮 */
+.summary-card .chart-head { align-items: center; gap: 8px; }
+.summary-card .chart-title { min-width: 0; }
+.summary-card .chart-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.summary-card .chart-actions .sort-btn { padding: 3px 8px; white-space: nowrap; }
+.summary-card .chart-actions .sort-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+@media (max-width: 480px) {
+  .summary-card .chart-head { flex-wrap: wrap; align-items: flex-start; }
+  .summary-card .chart-actions { flex-wrap: wrap; }
+}

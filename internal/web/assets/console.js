@@ -347,16 +347,22 @@
 
   // 机队汇总监控：CPU / 内存 / 磁盘三个维度的使用率排名，默认降序。
   var fleetSummary = null;
+  var fleetSummarySeq = 0;
   var fleetSort = { cpu: "desc", mem: "desc", disk: "desc" };
+  var fleetDiskExcludeSystem = false;
 
-  function loadFleetSummary() {
+  function loadFleetSummary(keepContent) {
     var box = document.getElementById("machines-summary");
     if (!box) return;
-    box.textContent = "加载中…";
-    getJSON("/console/api/fleet/summary").then(function (data) {
+    if (!keepContent) box.textContent = "加载中…";
+    var url = "/console/api/fleet/summary" + (fleetDiskExcludeSystem ? "?diskExcludeSystem=1" : "");
+    var seq = ++fleetSummarySeq;
+    getJSON(url).then(function (data) {
+      if (seq !== fleetSummarySeq) return;
       fleetSummary = data || {};
       renderFleetSummary();
     }).catch(function (err) {
+      if (seq !== fleetSummarySeq) return;
       box.textContent = "";
       box.appendChild(errorBox(err.message));
     });
@@ -366,10 +372,13 @@
     var box = document.getElementById("machines-summary");
     if (!box) return;
     var data = fleetSummary || {};
+    var diskTitle = fleetDiskExcludeSystem
+      ? "磁盘使用率（取最高目录，已排除系统挂载）"
+      : "磁盘使用率（取最高目录）";
     var dims = [
       { key: "cpu", title: "CPU 使用率" },
       { key: "mem", title: "内存使用率" },
-      { key: "disk", title: "磁盘使用率（取最高目录）" }
+      { key: "disk", title: diskTitle }
     ];
     box.textContent = "";
     dims.forEach(function (dim) {
@@ -399,19 +408,34 @@
       if (!trs.length) {
         trs.push(el("tr", null, [el("td", { colspan: "3", class: "empty", text: "暂无机器" })]));
       }
+      var actions = [];
+      if (dim.key === "disk") {
+        actions.push(el("button", {
+          type: "button",
+          class: "btn-quiet sort-btn" + (fleetDiskExcludeSystem ? " is-active" : ""),
+          text: "排除系统目录",
+          title: "排除系统挂载目录（/、/boot、/var、/usr、/opt、/home 等）",
+          "aria-pressed": fleetDiskExcludeSystem ? "true" : "false",
+          onclick: function () {
+            fleetDiskExcludeSystem = !fleetDiskExcludeSystem;
+            loadFleetSummary(true);
+          }
+        }));
+      }
+      actions.push(el("button", {
+        type: "button",
+        class: "btn-quiet sort-btn",
+        text: dir === "desc" ? "降序 ↓" : "升序 ↑",
+        title: "点击切换使用率排序方向",
+        onclick: function () {
+          fleetSort[dim.key] = fleetSort[dim.key] === "desc" ? "asc" : "desc";
+          renderFleetSummary();
+        }
+      }));
       var card = el("div", { class: "summary-card" }, [
         el("div", { class: "chart-head" }, [
           el("span", { class: "chart-title", text: dim.title }),
-          el("button", {
-            type: "button",
-            class: "btn-quiet sort-btn",
-            text: dir === "desc" ? "降序 ↓" : "升序 ↑",
-            title: "点击切换使用率排序方向",
-            onclick: function () {
-              fleetSort[dim.key] = fleetSort[dim.key] === "desc" ? "asc" : "desc";
-              renderFleetSummary();
-            }
-          })
+          el("div", { class: "chart-actions" }, actions)
         ]),
         panel(table(["排名", "主机 IP", "使用量"], trs))
       ]);

@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,6 +89,8 @@ type Options struct {
 	DiskConcurrency int
 	// Cache 可为 nil；非 nil 时缓存 fs.df 结果，避免刷新页面重复请求。
 	Cache *DiskCache
+	// DiskExcludeSystem 为 true 时，磁盘排名先排除系统挂载目录再取最高使用率。
+	DiskExcludeSystem bool
 }
 
 // DiskCache 是 fs.df 的短期结果缓存，key 由节点实例与 machineID 组成，
@@ -98,8 +102,8 @@ type DiskCache struct {
 }
 
 type diskCacheEntry struct {
-	s  sample
-	at time.Time
+	rows []diskRow
+	at   time.Time
 }
 
 // NewDiskCache 构造短期缓存；ttl <= 0 时用 10 秒。
@@ -110,26 +114,26 @@ func NewDiskCache(ttl time.Duration) *DiskCache {
 	return &DiskCache{ttl: ttl, entries: map[string]diskCacheEntry{}}
 }
 
-func (c *DiskCache) get(key string, now time.Time) (sample, bool) {
+func (c *DiskCache) get(key string, now time.Time) ([]diskRow, time.Time, bool) {
 	if c == nil {
-		return sample{}, false
+		return nil, time.Time{}, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[key]
 	if !ok || now.Sub(e.at) > c.ttl {
-		return sample{}, false
+		return nil, time.Time{}, false
 	}
-	return e.s, true
+	return e.rows, e.at, true
 }
 
-func (c *DiskCache) set(key string, s sample, now time.Time) {
+func (c *DiskCache) set(key string, rows []diskRow, at time.Time) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[key] = diskCacheEntry{s: s, at: now}
+	c.entries[key] = diskCacheEntry{rows: rows, at: at}
 }
 
 // sample 是某台机在某维度的最新取值。
@@ -137,6 +141,13 @@ type sample struct {
 	value float64
 	ts    int64
 	dim   string
+}
+
+// diskRow 是 fs.df 返回的一行里机队排名需要的字段。
+type diskRow struct {
+	Type       string `json:"type"`
+	UsePct     int    `json:"usePct"`
+	MountPoint string `json:"mountPoint"`
 }
 
 // Build 计算三份排名。Latest 为 nil 直接报错（装配遗漏不该静默降级）。
@@ -174,7 +185,7 @@ func Build(ctx context.Context, machines []Machine, opt Options) (Summary, error
 	return Summary{
 		CPU:  rank(machines, newestPerMachine(cpuPts, now, stale)),
 		Mem:  rank(machines, newestPerMachine(memPts, now, stale)),
-		Disk: rank(machines, diskSamples(ctx, machines, opt.Node, deadline, offline, conc, opt.Cache, now)),
+		Disk: rank(machines, diskSamples(ctx, machines, opt.Node, deadline, offline, conc, opt.Cache, now, opt.DiskExcludeSystem)),
 	}, nil
 }
 
@@ -200,8 +211,9 @@ func newestPerMachine(pts []metricstore.MachinePoint, now time.Time, stale time.
 }
 
 // diskSamples 向节点要 fs.df，取使用率最高的挂载点。并发受信号量限制，
-// 离线机器直接跳过，结果可选用短期缓存。
-func diskSamples(ctx context.Context, machines []Machine, node Node, deadline, offlineAfter time.Duration, concurrency int, cache *DiskCache, now time.Time) map[string]sample {
+// 离线机器直接跳过，结果可选用短期缓存。缓存保存原始 df 行，因此同一个
+// 主机可以在不重复请求节点的情况下按“是否排除系统挂载”重新挑选。
+func diskSamples(ctx context.Context, machines []Machine, node Node, deadline, offlineAfter time.Duration, concurrency int, cache *DiskCache, now time.Time, excludeSystem bool) map[string]sample {
 	out := make(map[string]sample, len(machines))
 	if node == nil || len(machines) == 0 {
 		return out
@@ -224,8 +236,10 @@ func diskSamples(ctx context.Context, machines []Machine, node Node, deadline, o
 			continue
 		}
 		key := nodeKey + "|" + m.ID
-		if s, ok := cache.get(key, now); ok {
-			out[m.ID] = s
+		if rows, at, ok := cache.get(key, now); ok {
+			if s, ok := pickDiskSample(rows, excludeSystem, at); ok {
+				out[m.ID] = s
+			}
 			continue
 		}
 		pending++
@@ -246,30 +260,21 @@ func diskSamples(ctx context.Context, machines []Machine, node Node, deadline, o
 				ch <- diskRes{id: m.ID}
 				return
 			}
-			var rows struct {
-				Rows []struct {
-					UsePct     int    `json:"usePct"`
-					MountPoint string `json:"mountPoint"`
-				} `json:"rows"`
+			var resp struct {
+				Rows []diskRow `json:"rows"`
 			}
-			if err := json.Unmarshal(b, &rows); err != nil {
+			if err := json.Unmarshal(b, &resp); err != nil {
 				ch <- diskRes{id: m.ID}
 				return
 			}
-			best, dim, ok := -1, "", false
-			for _, r := range rows.Rows {
-				if !ok || r.UsePct > best {
-					best, dim, ok = r.UsePct, r.MountPoint, true
-				}
-			}
-			if !ok {
+			if len(resp.Rows) == 0 {
 				ch <- diskRes{id: m.ID}
 				return
 			}
 			at := time.Now()
-			s := sample{value: float64(best), ts: at.Unix(), dim: dim}
-			cache.set(key, s, at)
-			ch <- diskRes{id: m.ID, s: s, ok: true}
+			cache.set(key, resp.Rows, at)
+			s, ok := pickDiskSample(resp.Rows, excludeSystem, at)
+			ch <- diskRes{id: m.ID, s: s, ok: ok}
 		}(m, key)
 	}
 	for i := 0; i < pending; i++ {
@@ -279,6 +284,55 @@ func diskSamples(ctx context.Context, machines []Machine, node Node, deadline, o
 		}
 	}
 	return out
+}
+
+// pickDiskSample 从原始 df 行中取最高使用率；excludeSystem 为 true 时跳过
+// 系统挂载目录和伪文件系统。
+func pickDiskSample(rows []diskRow, excludeSystem bool, at time.Time) (sample, bool) {
+	best, dim, ok := -1, "", false
+	for _, r := range rows {
+		if excludeSystem && isSystemMount(r.MountPoint, r.Type) {
+			continue
+		}
+		if !ok || r.UsePct > best {
+			best, dim, ok = r.UsePct, r.MountPoint, true
+		}
+	}
+	if !ok {
+		return sample{}, false
+	}
+	return sample{value: float64(best), ts: at.Unix(), dim: dim}, true
+}
+
+// systemMountPrefixes 是“排除系统挂载目录”时要跳过的挂载点根路径。
+// /boot/efi、/dev/shm 等子挂载由前缀匹配覆盖；/ 单独精确匹配。
+var systemMountPrefixes = []string{"/boot", "/dev", "/proc", "/sys", "/run", "/tmp", "/var", "/usr", "/opt", "/home"}
+
+// pseudoFS 是伪文件系统和内存文件系统；这些挂载点不代表磁盘容量。
+var pseudoFS = map[string]bool{
+	"tmpfs": true,
+	"proc":  true, "sysfs": true, "devtmpfs": true, "devpts": true,
+	"cgroup": true, "cgroup2": true, "pstore": true, "securityfs": true,
+	"debugfs": true, "tracefs": true, "configfs": true, "fusectl": true,
+	"mqueue": true, "hugetlbfs": true, "binfmt_misc": true, "autofs": true,
+	"rpc_pipefs": true, "nsfs": true, "bpf": true, "efivarfs": true,
+	"selinuxfs": true, "ramfs": true, "nfsd": true,
+}
+
+func isSystemMount(mountPoint, fstype string) bool {
+	if pseudoFS[strings.ToLower(strings.TrimSpace(fstype))] {
+		return true
+	}
+	mp := path.Clean(mountPoint)
+	if mp == "/" {
+		return true
+	}
+	for _, prefix := range systemMountPrefixes {
+		if mp == prefix || strings.HasPrefix(mp, prefix+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // isOffline 解析最后心跳时间；字段为空或解析失败时不跳过，兼容尚未写入

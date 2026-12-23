@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"strings"
 
 	"paw/internal/core/fleet"
 	"paw/internal/core/metricstore"
@@ -37,11 +38,17 @@ func (c *Console) handleFleetSummary(w http.ResponseWriter, r *http.Request) {
 	if c.node != nil {
 		node = c.node
 	}
+	excludeSystem := false
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("diskExcludeSystem"))) {
+	case "1", "true":
+		excludeSystem = true
+	}
 	summary, err := fleet.Build(ctx, machines, fleet.Options{
-		Node:         node,
-		Latest:       metricstore.New(c.st).Latest,
-		DiskDeadline: diskDeadline,
-		Cache:        c.fleetCache,
+		Node:              node,
+		Latest:            metricstore.New(c.st).Latest,
+		DiskDeadline:      diskDeadline,
+		Cache:             c.fleetCache,
+		DiskExcludeSystem: excludeSystem,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "读指标失败")

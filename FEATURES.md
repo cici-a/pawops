@@ -1,7 +1,7 @@
 # PawOps — Feature List
 
 - **Verification environment:** Linux x86_64, Go 1.27.4 (documentation address `192.0.2.10`), 2026-12-18
-- **Verification method:** local and live-host `go build` / `go vet` / `go test` (632 tests), end-to-end MCP tests (42 tools / 11 modules), nginx reverse proxy, and a real browser
+- **Verification method:** local and live-host `go build` / `go vet` / `go test` (637 tests), end-to-end MCP tests (42 tools / 11 modules), nginx reverse proxy, and a real browser
 - **Notes:**
   - “Passed” means the feature was exercised on a live host through MCP or the console, not inferred from unit tests alone.
   - Tools marked **(non-query)** have `ReadOnly=false`; they change state and/or require manual approval.
@@ -98,7 +98,7 @@
 | Per-minute aggregation | Min/max take extremes within a bucket; avg is weighted by sample count | Passed |
 | Rollup and retention | After 7 days roll 1-minute buckets into 5-minute buckets; delete after 90 days | Passed (unit test) |
 | First sample has no `cpu.usage` | First collection has no delta; missing value is not filled with 0 | Passed (unit test) |
-| Fleet summary monitoring | Fleet page ranks hosts by CPU / memory / disk: host IP and usage, descending by default and switchable to ascending; disk uses the highest-utilization mount as whole-host usage; clicking host IP opens host detail | Passed (three cards rendered; CPU 3.8%, memory 37.0%, disk 70.0% on `/boot`, matching host detail `df`; clicking IP opens `#machine/demo-host`; ascending/descending toggle works) |
+| Fleet summary monitoring | Fleet page ranks hosts by CPU / memory / disk: host IP and usage, descending by default and switchable to ascending; disk uses the highest-utilization mount as whole-host usage; disk card adds a manual “排除系统目录” toggle (`aria-pressed`) that refetches with `diskExcludeSystem=1` and ranks only non-system mounts (complementary to the default all-mounts view); clicking host IP opens host detail | Passed (three cards rendered; default disk 70.0% on `/boot`; toggle active shows data mount `/data`; title updates and ascending/descending still works; unit tests cover system mount filtering, no-data hosts, raw df cache reuse) |
 | `machine.fleet_summary` | Fleet summary: return rankings for all hosts by CPU / memory / disk (descending by default; each row has rank, host IP, usage; disk uses the highest live `df` mount); read-only, no approval | Passed (three rankings returned; disk 70% `/boot` matches console; `readOnlyHint=true`; token without scope rejected) [MCP-exposed by explicit request] |
 
 ## 9. Users and Tokens (Authentication)
@@ -117,7 +117,7 @@
 | `/console/api/events` | Unified audit stream (including denials and failures) | Passed |
 | `/console/api/approvals` | Approval list | Passed |
 | `/console/api/machines` | Fleet list | Passed |
-| `/console/api/fleet/summary` | Fleet summary ranking: three dimensions, each returning rank/host IP/usage; disk uses highest live `df` mount (same as detail); hosts without samples sort last; concurrency limit 16, offline hosts skipped, 10s cache | Passed (three rankings; disk 70% `/boot` matches detail; unit tests cover concurrency/cache/offline) |
+| `/console/api/fleet/summary` | Fleet summary ranking: three dimensions, each returning rank/host IP/usage; disk uses highest live `df` mount (same as detail); optional `?diskExcludeSystem=1` or `true` excludes `/`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/tmp`, `/var`, `/usr`, `/opt`, `/home` (including sub-mounts) and pseudo/tmpfs filesystems; hosts without samples sort last; concurrency limit 16, offline hosts skipped, 10s cache stores raw df rows so toggling reuses cached rows; default/MCP behavior unchanged | Passed (three rankings; disk 70% `/boot` matches detail; unit tests cover default vs exclude, `/data` kept, no-data host, cache reuse across modes, query values 1/true/0) |
 | `/console/api/machines/{id}` | Host detail: system information + full whitelist + resource curves + disk `df` + query-command permissions | Passed (real browser opened `demo-host`) |
 | Host detail page | Click a host name from the fleet to open detail: system information + resource curves (default 7 days) + disk `df`; back button says “Back to list” | Passed (7 days / 24 hours / 1 hour switchable) |
 | Machine ID displays communication IP | Console machine name/detail “Machine ID” shows node-reported communication IP (multi-NIC: route egress, excluding VIP) | Passed (`demo-host` → `192.0.2.10`) |

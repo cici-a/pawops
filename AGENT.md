@@ -10,7 +10,7 @@ PawOps 是一套用 Go 编写的运维 MCP 系统：
 - **`pawd`（节点 agent）**：部署在被纳管 Linux 主机上，**只出站**、不开入站端口；通过长轮询领任务、心跳上报能力/白名单版本/标签；执行前按 CP 下发白名单做二次校验。
 - **模块化**：11 个 MCP 模块、42 个工具，按模块注册，增删只改 `internal/modules/all/all.go` 等少量位置。
 - **控制台**：单页应用，原生 HTML/CSS/JS，无框架、无 CDN、无外部字体；静态资源通过 `//go:embed assets` 打进 `paw-cp`。
-- **当前规模**：632 个测试用例通过；控制台 14 个菜单视图 + 个人中心，6 个导航分组。
+- **当前规模**：637 个测试用例通过；控制台 14 个菜单视图 + 个人中心，6 个导航分组。
 
 ## 2. 目录结构
 
@@ -129,10 +129,11 @@ make packages
 - **上传下载**：`file.*` 与控制台共用节点 `file.*` handler；幂等跳过、一天一次备份 `bak_<文件名>_<yyyymmdd>`、保留数来自 `agent.json` 的 `fileBackupKeep`（默认 5）；临时 `.part` 超过 24 小时清理；`pawd` 无写回 `agent.json` 通道，所以控制台修改保留数接口只读（PUT 405）。
 - **磁盘容量分析**：控制台主机详情“磁盘使用情况（df）”区块内的手动分析，不暴露 MCP；必须先在下拉框选择挂载点（默认 `选择挂载点`，不自动选中，未选时按钮禁用），选择后点击分析；节点 `diskusage.scan.start/status` 异步扫描，启动载荷 `{"mountPoint":"/..."}`，结果仅存 agent 内存（5 分钟 TTL），不落库；只扫描选中的单个本地文件系统（排除 tmpfs/伪/网络文件系统，不跨挂载点），结果 `mountPoint` 与 `filesystems` 只含选中挂载点；实际占用 `Blocks×512`、硬链接 `(dev,ino)` 去重、不跟随符号链接；目录 TOP10 按 ≥90% 单子目录下钻、纯聚合父目录/直接文件不足 10% 的父目录不展示、允许同父多个大子目录；文件 TOP10 统一排序；使用率 = 项大小 / 选中文件系统总容量 ×100%；单机单任务、90 秒超时、100 万条目/20 万目录上限，截断显式标记；CP 侧 `POST/GET /console/api/machines/{id}/disk/usage` 按 `machines.edit/query` 鉴权，POST 校验绝对路径且禁止 `..`，审计 `disk.usage.scan` 含 `mountPoint=...`；独立开关 `features.diskusage`（CP 与 agent 默认开）。
 - **进程解析**：控制台主机详情“进程解析”区块内的手动分析，不暴露 MCP、不落库；节点 `procscan.snapshot` 读取 `/proc` 做 1 秒采样，CPU% = 进程增量 / 整机总增量 × 100（0–100），内存% = RSS / MemTotal × 100；CPU/内存各 TOP10，详情取两者第一名（同 PID 合并）；不读取 `environ`，`cmdline` 4KB 截断并脱敏常见密码/token 参数；权限不足时字段留空并写入 `unavailable` 与中文 `warnings`（如 `无权限读取 PID 1234 的可执行文件（当前节点进程权限不足）`），不使整次解析失败，前端展示警告与“无权限读取”；CP `GET /console/api/machines/{id}/processes` 需 `machines.query`，节点超时 5 秒，独立开关 `features.procscan`（CP + agent 默认开，能力 `procscan`）。
+- **机队磁盘过滤**：机队汇总磁盘卡片“排除系统目录”按钮切换 `GET /console/api/fleet/summary?diskExcludeSystem=1`（默认关闭）；开启时排除 `/`、`/boot`、`/dev`、`/proc`、`/sys`、`/run`、`/tmp`、`/var`、`/usr`、`/opt`、`/home`（含子挂载）及 tmpfs/伪文件系统，过滤后再取最高使用率；过滤后无挂载点的主机 `value=nil`、排名 0、前端显示 `—`，不回退系统挂载；`DiskCache` 缓存原始 df 行（10 秒），切换过滤复用缓存不重复请求节点；`machine.fleet_summary` MCP 仍走默认不排除行为。
 
 ## 8. 测试与已知边界
 
-- 运行全量测试：`go test ./...`（当前 632 个用例）；模块测试使用 `internal/module/modtest.RunContract`，CP 侧多用假 store/假 node 验证编排与失败路径。
+- 运行全量测试：`go test ./...`（当前 637 个用例）；模块测试使用 `internal/module/modtest.RunContract`，CP 侧多用假 store/假 node 验证编排与失败路径。
 - 前端 JS 语法可用 Node 检查：`node -e "new Function(require('fs').readFileSync('internal/web/assets/console.js','utf8')); console.log('JS OK')"`。
 - 当前明确未完成：`exec.log.*`（节点日志落盘与分页读取）、每 token/每机并发与 QPS 节流、PostgreSQL/Oracle 真机连接验证（仅 MySQL 有真机验证）、部分 P9 交互（审批一次一张 + TTL 倒计时、脚本按主机分组与 cron 登记入口、Token 签发表单与可达矩阵、深色模式）。
 - 已知设计边界：数据库写操作不开放；容器只读；进程管理与批量发布不暴露 MCP；批量发布不做批量回退；`exec.run` 超时杀进程组/输出截断在功能清单中标为未构造用例。

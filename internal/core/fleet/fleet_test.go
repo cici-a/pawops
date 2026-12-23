@@ -15,6 +15,7 @@ type fakeNode struct {
 	active    int
 	maxActive int
 	delay     time.Duration
+	rows      []map[string]any
 }
 
 func (f *fakeNode) Run(ctx context.Context, machineID, kind string, payload []byte, deadline time.Duration) (any, error) {
@@ -31,9 +32,11 @@ func (f *fakeNode) Run(ctx context.Context, machineID, kind string, payload []by
 	f.mu.Lock()
 	f.active--
 	f.mu.Unlock()
-	return map[string]any{"rows": []map[string]any{
-		{"usePct": 42, "mountPoint": "/data"},
-	}}, nil
+	rows := f.rows
+	if rows == nil {
+		rows = []map[string]any{{"usePct": 42, "mountPoint": "/data"}}
+	}
+	return map[string]any{"rows": rows}, nil
 }
 
 func (f *fakeNode) callCount() int {
@@ -103,5 +106,118 @@ func TestDiskSamplesConcurrencyLimit(t *testing.T) {
 	}
 	if node.peak() > 2 {
 		t.Errorf("并发峰值应 <= 2，实际 %d", node.peak())
+	}
+}
+
+func TestDiskSamplesExcludeSystemMounts(t *testing.T) {
+	now := time.Now()
+	node := &fakeNode{rows: []map[string]any{
+		{"usePct": 49, "mountPoint": "/", "type": "xfs"},
+		{"usePct": 70, "mountPoint": "/boot", "type": "ext4"},
+		{"usePct": 80, "mountPoint": "/boot/efi", "type": "vfat"},
+		{"usePct": 90, "mountPoint": "/var/lib/mysql", "type": "xfs"},
+		{"usePct": 88, "mountPoint": "/usr/local", "type": "xfs"},
+		{"usePct": 85, "mountPoint": "/opt/app", "type": "xfs"},
+		{"usePct": 86, "mountPoint": "/home/u", "type": "xfs"},
+		{"usePct": 77, "mountPoint": "/tmp", "type": "xfs"},
+		{"usePct": 99, "mountPoint": "/mnt/tmpfs", "type": "tmpfs"},
+		{"usePct": 4, "mountPoint": "/data", "type": "xfs"},
+		{"usePct": 12, "mountPoint": "/application", "type": "xfs"},
+		{"usePct": 20, "mountPoint": "/mnt/data", "type": "xfs"},
+		{"usePct": 25, "mountPoint": "/srv/app", "type": "xfs"},
+		{"usePct": 30, "mountPoint": "/bootloader", "type": "xfs"},
+	}}
+	machines := []Machine{{ID: "a", HostIP: "10.0.0.1", LastSeenAt: now.Format(time.RFC3339)}}
+	cache := NewDiskCache(time.Minute)
+	base := Options{Node: node, Latest: emptyLatest, Cache: cache}
+
+	s, err := Build(context.Background(), machines, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Disk[0].Value == nil || *s.Disk[0].Value != 99 || s.Disk[0].Dim != "/mnt/tmpfs" {
+		t.Fatalf("默认模式应取全部挂载点最高值: %+v", s.Disk[0])
+	}
+
+	opt := base
+	opt.DiskExcludeSystem = true
+	s, err = Build(context.Background(), machines, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Disk[0].Value == nil || *s.Disk[0].Value != 30 || s.Disk[0].Dim != "/bootloader" {
+		t.Fatalf("排除系统挂载后应保留 /bootloader 并取 /bootloader=30: %+v", s.Disk[0])
+	}
+	if node.callCount() != 1 {
+		t.Fatalf("切换过滤应复用原始 df 缓存，节点调用次数 %d", node.callCount())
+	}
+}
+
+func TestDiskSamplesExcludeSystemKeepsDataMounts(t *testing.T) {
+	now := time.Now()
+	node := &fakeNode{rows: []map[string]any{
+		{"usePct": 70, "mountPoint": "/boot", "type": "ext4"},
+		{"usePct": 49, "mountPoint": "/", "type": "xfs"},
+		{"usePct": 4, "mountPoint": "/data", "type": "xfs"},
+		{"usePct": 12, "mountPoint": "/application", "type": "xfs"},
+		{"usePct": 20, "mountPoint": "/mnt/data", "type": "xfs"},
+		{"usePct": 25, "mountPoint": "/srv/app", "type": "xfs"},
+	}}
+	machines := []Machine{{ID: "a", HostIP: "10.0.0.1", LastSeenAt: now.Format(time.RFC3339)}}
+	opt := Options{Node: node, Latest: emptyLatest, DiskExcludeSystem: true}
+	s, err := Build(context.Background(), machines, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Disk[0].Value == nil || *s.Disk[0].Value != 25 || s.Disk[0].Dim != "/srv/app" {
+		t.Fatalf("排除系统挂载后应取数据挂载点 /srv/app=25: %+v", s.Disk[0])
+	}
+}
+
+func TestDiskSamplesExcludeSystemNoDataMount(t *testing.T) {
+	now := time.Now()
+	node := &fakeNode{rows: []map[string]any{
+		{"usePct": 70, "mountPoint": "/boot", "type": "ext4"},
+		{"usePct": 49, "mountPoint": "/", "type": "xfs"},
+		{"usePct": 90, "mountPoint": "/var", "type": "xfs"},
+		{"usePct": 99, "mountPoint": "/dev/shm", "type": "tmpfs"},
+	}}
+	machines := []Machine{{ID: "a", HostIP: "10.0.0.1", LastSeenAt: now.Format(time.RFC3339)}}
+	opt := Options{Node: node, Latest: emptyLatest, DiskExcludeSystem: true}
+	s, err := Build(context.Background(), machines, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Disk) != 1 || s.Disk[0].Value != nil || s.Disk[0].Rank != 0 || s.Disk[0].Dim != "" {
+		t.Fatalf("全部为系统挂载时应当无值且不占名次: %+v", s.Disk)
+	}
+}
+
+func TestIsSystemMount(t *testing.T) {
+	cases := []struct {
+		mp, fs string
+		want   bool
+	}{
+		{"/", "xfs", true},
+		{"//", "xfs", true},
+		{"/boot", "ext4", true},
+		{"/boot/efi", "vfat", true},
+		{"/dev/shm", "tmpfs", true},
+		{"/var/lib/mysql", "xfs", true},
+		{"/usr/local", "xfs", true},
+		{"/opt/app", "xfs", true},
+		{"/home/user", "xfs", true},
+		{"/tmp", "xfs", true},
+		{"/mnt/tmpfs", "tmpfs", true},
+		{"/data", "xfs", false},
+		{"/application", "xfs", false},
+		{"/mnt/data", "xfs", false},
+		{"/srv/app", "xfs", false},
+		{"/bootloader", "xfs", false},
+	}
+	for _, c := range cases {
+		if got := isSystemMount(c.mp, c.fs); got != c.want {
+			t.Errorf("isSystemMount(%q, %q)=%v, want %v", c.mp, c.fs, got, c.want)
+		}
 	}
 }
